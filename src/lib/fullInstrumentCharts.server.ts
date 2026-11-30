@@ -1,3 +1,4 @@
+import type { StorageReadRetryOptions } from "./storageReadRetry";
 import { gzipSync } from "node:zlib";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { EtfInstrumentChartBundle } from "./engine/etfInstrumentChart";
@@ -40,15 +41,21 @@ export async function warmFullInstrumentCharts(
   ctx: ChartContext,
   options: {
     includeStocks?: boolean;
+    readOptions?: StorageReadRetryOptions;
     progress?: (completed: number, total: number) => Promise<void> | void;
   } = {},
 ): Promise<FullChartCoverage[]> {
+  const readOptions = options.readOptions;
   const rows = ctx.analysis.rows.filter(
     (row) => row.instrument.instrumentType === "ETF" || options.includeStocks,
   );
   const coverage: FullChartCoverage[] = [];
   const failures: string[] = [];
   for (let offset = 0; offset < rows.length; offset += 8) {
+    if (readOptions?.deadlineMs !== undefined && Date.now() >= readOptions.deadlineMs)
+      throw new Error(
+        `Full-history verification deadline exceeded: ${coverage.length}/${rows.length} verified`,
+      );
     const settled = await Promise.allSettled(
       rows.slice(offset, offset + 8).map(async (row) => {
         const symbol = row.instrument.symbol;
@@ -71,7 +78,18 @@ export async function warmFullInstrumentCharts(
             assertEtfChartMatchesCard(bundle as EtfInstrumentChartBundle, ctx.analysis, symbol);
           else assertChartMatchesCard((bundle as PreparedChart).chart, ctx.analysis, symbol);
         };
-        let full = await prepareChartBucket(client, owner, identity, ctx, symbol, "all", kind);
+        let full = await prepareChartBucket(
+          client,
+          owner,
+          identity,
+          ctx,
+          symbol,
+          "all",
+          kind,
+          false,
+          false,
+          readOptions,
+        );
         try {
           validate(full);
         } catch {
@@ -85,11 +103,34 @@ export async function warmFullInstrumentCharts(
             kind,
             false,
             true,
+            readOptions,
           );
           validate(full);
         }
-        await prepareChartBucket(client, owner, identity, ctx, symbol, "all", priceKind);
-        const recent = await prepareChartBucket(client, owner, identity, ctx, symbol, "120", kind);
+        await prepareChartBucket(
+          client,
+          owner,
+          identity,
+          ctx,
+          symbol,
+          "all",
+          priceKind,
+          false,
+          false,
+          readOptions,
+        );
+        const recent = await prepareChartBucket(
+          client,
+          owner,
+          identity,
+          ctx,
+          symbol,
+          "120",
+          kind,
+          false,
+          false,
+          readOptions,
+        );
         if (stableCacheJson(full.chart.slice(-120)) !== stableCacheJson(recent.chart))
           throw new Error("Full and recent score histories differ");
         if (
@@ -102,11 +143,13 @@ export async function warmFullInstrumentCharts(
           client,
           owner,
           chartPath(identity, symbol, "all", kind),
+          readOptions,
         );
         const storedPrices = await readChartBundle<ChartBundle>(
           client,
           owner,
           chartPath(identity, symbol, "all", priceKind),
+          readOptions,
         );
         if (!stored?.[symbol] || !storedPrices?.[symbol])
           throw new Error("Full-history readback is missing");
@@ -146,6 +189,8 @@ export async function warmFullInstrumentCharts(
     throw new Error(
       `Full-history chart verification failed (${failures.length}): ${failures.join(" | ")}`,
     );
+  if (readOptions?.deadlineMs !== undefined && Date.now() >= readOptions.deadlineMs)
+    throw new Error("Full-history verification deadline exceeded before completion markers");
   for (const kind of options.includeStocks ? (["etf", "scored"] as const) : (["etf"] as const)) {
     const readyPath = chartReadyPath(identity, kind).replace(
       "-ready.json.gz",

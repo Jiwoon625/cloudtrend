@@ -138,6 +138,15 @@ export async function readChartBundle<T>(
       ),
     ...(retryOptions ?? {}),
   });
+  if (outcome.attempts > 1)
+    console.info(
+      JSON.stringify({
+        event: "chart-storage-read",
+        path,
+        status: outcome.status,
+        attempts: outcome.attempts,
+      }),
+    );
   if (outcome.status === "missing") return null;
   if (outcome.status === "failed")
     throw new Error(
@@ -170,9 +179,10 @@ export async function publishRecentPrices(
   inputFingerprint: string,
   resultDigest: string,
   ctx: ChartContext,
+  readOptions?: StorageReadRetryOptions,
 ) {
   const identity = { inputFingerprint, resultDigest };
-  if (await readChartBundle(client, uid, chartReadyPath(identity, "prices"))) return;
+  if (await readChartBundle(client, uid, chartReadyPath(identity, "prices"), readOptions)) return;
   const buckets = new Map<string, Record<string, unknown>>();
   for (const row of ctx.analysis.rows) {
     const symbol = row.instrument.symbol,
@@ -201,6 +211,7 @@ export async function prepareChartBucket(
   kind: ChartKind,
   allowUncached = false,
   cacheAlreadyChecked = false,
+  readOptions?: StorageReadRetryOptions,
 ) {
   const path = chartPath(identity, symbol, range, kind);
   // Keep strict warmup writes separate from best-effort on-demand writes.
@@ -224,7 +235,7 @@ export async function prepareChartBucket(
             .filter((s) => chartPath(identity, s, range, kind) === path);
     const existing = cacheAlreadyChecked
       ? null
-      : await readChartBundle<ChartBundle>(client, uid, path);
+      : await readChartBundle<ChartBundle>(client, uid, path, readOptions);
     // A partial legacy/corrupt bundle must not satisfy a coalesced request for another symbol.
     if (existing?.[symbol] && symbols.every((s) => existing[s])) return existing;
     const bundle: Record<string, ChartBundle> = {};
@@ -255,14 +266,22 @@ export async function warmRecentCharts(
   uid: string,
   identity: ChartIdentity,
   ctx: ChartContext,
+  readOptions?: StorageReadRetryOptions,
 ) {
   const readyPath = chartReadyPath(identity, "scored");
-  const prior = await readChartBundle<{ buckets: number }>(client, uid, readyPath);
+  const prior = await readChartBundle<{ buckets: number }>(client, uid, readyPath, readOptions);
   if (prior?.["ready"]) {
-    await warmRecentEtfCharts(client, uid, identity, ctx);
+    await warmRecentEtfCharts(client, uid, identity, ctx, readOptions);
     return prior["ready"];
   }
-  await publishRecentPrices(client, uid, identity.inputFingerprint, identity.resultDigest, ctx);
+  await publishRecentPrices(
+    client,
+    uid,
+    identity.inputFingerprint,
+    identity.resultDigest,
+    ctx,
+    readOptions,
+  );
   const representatives = new Map<string, string>();
   for (const row of ctx.analysis.rows) {
     const symbol = row.instrument.symbol;
@@ -273,14 +292,27 @@ export async function warmRecentCharts(
     const results = await Promise.allSettled(
       symbols
         .slice(i, i + 4)
-        .map((symbol) => prepareChartBucket(client, uid, identity, ctx, symbol, "120", "scored")),
+        .map((symbol) =>
+          prepareChartBucket(
+            client,
+            uid,
+            identity,
+            ctx,
+            symbol,
+            "120",
+            "scored",
+            false,
+            false,
+            readOptions,
+          ),
+        ),
     );
     const failed = results.find((r) => r.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
   }
   const result = { buckets: representatives.size };
   await writeBundle(client, uid, readyPath, { ready: result });
-  await warmRecentEtfCharts(client, uid, identity, ctx);
+  await warmRecentEtfCharts(client, uid, identity, ctx, readOptions);
   return result;
 }
 
@@ -294,9 +326,10 @@ export async function warmRecentEtfCharts(
   uid: string,
   identity: ChartIdentity,
   ctx: ChartContext,
+  readOptions?: StorageReadRetryOptions,
 ) {
   const readyPath = chartReadyPath(identity, "etf");
-  if (await readChartBundle(client, uid, readyPath)) return;
+  if (await readChartBundle(client, uid, readyPath, readOptions)) return;
   const representatives = new Map<string, string>();
   for (const row of ctx.analysis.rows) {
     if (row.instrument.instrumentType !== "ETF") continue;
@@ -308,13 +341,24 @@ export async function warmRecentEtfCharts(
   // Finish the price/volume phase independently; no M0 or peer calculations may
   // block price/volume for another ETF. The identity is revision-scoped.
   const priceReadyPath = chartReadyPath(identity, "etf-prices");
-  if (!(await readChartBundle(client, uid, priceReadyPath))) {
+  if (!(await readChartBundle(client, uid, priceReadyPath, readOptions))) {
     for (let i = 0; i < symbols.length; i += 8) {
       const settled = await Promise.allSettled(
         symbols
           .slice(i, i + 8)
           .map((symbol) =>
-            prepareChartBucket(client, uid, identity, ctx, symbol, "120", "etf-prices"),
+            prepareChartBucket(
+              client,
+              uid,
+              identity,
+              ctx,
+              symbol,
+              "120",
+              "etf-prices",
+              false,
+              false,
+              readOptions,
+            ),
           ),
       );
       const failed = settled.find((result) => result.status === "rejected");
@@ -331,7 +375,20 @@ export async function warmRecentEtfCharts(
   for (let i = 0; i < symbols.length; i += 4) {
     const batch = symbols.slice(i, i + 4);
     const settled = await Promise.allSettled(
-      batch.map((symbol) => prepareChartBucket(client, uid, identity, ctx, symbol, "120", "etf")),
+      batch.map((symbol) =>
+        prepareChartBucket(
+          client,
+          uid,
+          identity,
+          ctx,
+          symbol,
+          "120",
+          "etf",
+          false,
+          false,
+          readOptions,
+        ),
+      ),
     );
     settled.forEach((result, j) => {
       if (result.status === "rejected") {

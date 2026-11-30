@@ -11,6 +11,12 @@ export default defineConfig({
       "tests/instrument-chart-loading.test.ts",
       "tests/instrument-chart-ui.test.tsx",
       "tests/storage-read-retry.test.ts",
+      "tests/storage-read-budget.test.ts",
+      "tests/full-instrument-charts.test.ts",
+      "tests/chart-preparation.test.ts",
+      "tests/chart-preparation-ui.test.tsx",
+      "tests/chart-read-regression.test.ts",
+      "tests/manual-master-price-exit-storage.test.ts",
     ],
   },
 });

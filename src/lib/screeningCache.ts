@@ -1,3 +1,4 @@
+import { storageReadBudget } from "./storageReadRetry";
 import {
   currentScreeningEngineIdentity,
   assertScreeningResultTransition,
@@ -557,7 +558,7 @@ async function fastChart(
   const path = `${uid}/${chartPath(identity, normalized, range, kind)}`;
   let data: ChartBundle | undefined;
   try {
-    const bytes = await readBinaryObject(path);
+    const bytes = await readBinaryObject(path, storageReadBudget(3_000));
     if (bytes) data = (await gunzipJson<Record<string, ChartBundle>>(bytes))[normalized];
   } catch (error) {
     console.warn("차트 캐시 읽기 실패: 서버에서 재시도합니다.", error);
@@ -567,6 +568,7 @@ async function fastChart(
     if (error || !session.session) throw new Error("로그인이 필요합니다.");
     await assertCurrentRequest();
     data = await getInstrumentChartServer({
+      signal: AbortSignal.timeout(15_000),
       data: {
         ...identity,
         accessToken: session.session.access_token,

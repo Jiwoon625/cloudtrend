@@ -1,9 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 /** Supabase Storage occasionally answers a plain immutable read with 403 Forbidden,
- * 429/5xx, an opaque `<none>` error, or no response at all. Published chart bundles and
- * readback markers are revision-scoped and never mutated, so repeating the same GET is
- * always safe. A genuinely missing object (404) or an unusable client error is returned
+ * 429/5xx, an opaque `<none>` error, or no response at all. Chart reads are revision-scoped; mutable status reads explicitly
+ * bypass the CDN. Repeating a GET does not modify screening inputs or results. A genuinely missing object (404) or an unusable client error is returned
  * immediately so the caller can regenerate the cache instead of stalling the pipeline.
  */
 export interface StorageReadErrorLike {
@@ -12,6 +11,12 @@ export interface StorageReadErrorLike {
 }
 
 export interface StorageReadRetryOptions {
+  /** Shared absolute deadline, including waits and reads of other objects. */
+  deadlineMs?: number | undefined;
+  totalTimeoutMs?: number | undefined;
+  signal?: AbortSignal | undefined;
+  /** Mutable status/signal objects must bypass the CDN. */
+  fresh?: boolean | undefined;
   /** Extra attempts after the first one. Default 3. */
   retries?: number | undefined;
   /** Wait before each retry; the last entry repeats if retries outlast the list. */
@@ -32,6 +37,30 @@ export type StorageReadOutcome =
 export const STORAGE_READ_RETRIES = 3;
 export const STORAGE_READ_RETRY_DELAYS_MS = [500, 1000, 2000] as const;
 export const STORAGE_READ_ATTEMPT_TIMEOUT_MS = 20_000;
+export const STORAGE_READ_TOTAL_TIMEOUT_MS = 85_000;
+export const INTERACTIVE_STORAGE_READ_MS = 8_000;
+
+export function storageReadBudget(ms = INTERACTIVE_STORAGE_READ_MS): StorageReadRetryOptions {
+  return { deadlineMs: Date.now() + ms, timeoutMs: Math.min(ms, 2_500) };
+}
+
+/** Also bounds auth, mutable pointer reads and uploads made by a request-scoped SDK client. */
+export function storageBudgetFetch(
+  options: StorageReadRetryOptions,
+  fetcher: typeof fetch = fetch,
+): typeof fetch {
+  return (input, init) => {
+    const remaining = (options.deadlineMs ?? Date.now() + INTERACTIVE_STORAGE_READ_MS) - Date.now();
+    if (remaining <= 0 || options.signal?.aborted)
+      return Promise.reject(new Error("차트 조회 대기시간 한도 초과"));
+    const signals = [
+      AbortSignal.timeout(remaining),
+      ...(init?.signal ? [init.signal] : []),
+      ...(options.signal ? [options.signal] : []),
+    ];
+    return fetcher(input, { ...init, signal: AbortSignal.any(signals) });
+  };
+}
 
 /** Same rule the cache layer always used: only a real "no such object" means absent. */
 export function isStorageObjectMissing(error: StorageReadErrorLike): boolean {
@@ -90,29 +119,48 @@ async function downloadOnce(
   bucket: string,
   path: string,
   timeoutMs: number,
+  options: StorageReadRetryOptions,
 ): Promise<{ data: Blob | null; error: StorageReadErrorLike | null }> {
+  const controller = new AbortController();
+  let cancel!: () => void;
+  const cancelled = new Promise<{ kind: "thrown"; error: StorageReadErrorLike }>((resolve) => {
+    cancel = () => {
+      controller.abort();
+      resolve({
+        kind: "thrown",
+        error: { statusCode: "408", message: "차트 조회가 취소됐습니다." },
+      });
+    };
+  });
+  options.signal?.addEventListener("abort", cancel, { once: true });
+  if (options.signal?.aborted) cancel();
   // The rejection handler is attached immediately so a late failure after the timeout
   // never surfaces as an unhandled rejection once the attempt has been abandoned.
-  const request = client.storage
-    .from(bucket)
-    .download(path)
+  const request = Promise.resolve()
+    .then(() =>
+      client.storage
+        .from(bucket)
+        .download(path, options.fresh ? { cacheNonce: crypto.randomUUID() } : undefined, {
+          signal: controller.signal,
+          ...(options.fresh ? { cache: "no-store" } : {}),
+        }),
+    )
     .then(
       (result) => ({ kind: "result" as const, result }),
       (thrown: unknown) => ({ kind: "thrown" as const, error: asStorageError(thrown) }),
     );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<{ kind: "thrown"; error: StorageReadErrorLike }>((resolve) => {
-    timer = setTimeout(
-      () =>
-        resolve({
-          kind: "thrown",
-          error: { statusCode: "408", message: `차트 캐시 읽기 시간 초과 (${timeoutMs}ms)` },
-        }),
-      timeoutMs,
-    );
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve({
+        kind: "thrown",
+        error: { statusCode: "408", message: `차트 캐시 읽기 시간 초과 (${timeoutMs}ms)` },
+      });
+    }, timeoutMs);
   });
   try {
-    const settled = await Promise.race([request, timeout]);
+    const settled = await Promise.race([request, timeout, cancelled]);
     if (settled.kind === "thrown") return { data: null, error: settled.error };
     const { data, error } = settled.result;
     if (error) return { data: null, error: asStorageError(error) };
@@ -121,10 +169,22 @@ async function downloadOnce(
     return { data, error: null };
   } finally {
     if (timer) clearTimeout(timer);
+    options.signal?.removeEventListener("abort", cancel);
   }
 }
 
-const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+async function retrySleep(ms: number, signal?: AbortSignal) {
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+    if (signal?.aborted) done();
+  });
+}
 
 /** Read one storage object, retrying only failures that can heal on their own. */
 export async function downloadStorageObject(
@@ -133,22 +193,43 @@ export async function downloadStorageObject(
   path: string,
   options: StorageReadRetryOptions = {},
 ): Promise<StorageReadOutcome> {
-  const retries = Math.max(0, options.retries ?? STORAGE_READ_RETRIES);
+  const retries = Math.min(3, Math.max(0, Math.floor(options.retries ?? STORAGE_READ_RETRIES)));
   const delays = options.delaysMs ?? STORAGE_READ_RETRY_DELAYS_MS;
   const timeoutMs = options.timeoutMs ?? STORAGE_READ_ATTEMPT_TIMEOUT_MS;
-  const sleep = options.sleep ?? defaultSleep;
+  const deadline = Math.min(
+    options.deadlineMs ?? Infinity,
+    Date.now() + (options.totalTimeoutMs ?? STORAGE_READ_TOTAL_TIMEOUT_MS),
+  );
   let attempts = 0;
   for (;;) {
+    const remaining = deadline - Date.now();
+    if (options.signal?.aborted || remaining <= 0)
+      return {
+        status: "failed",
+        attempts,
+        error: {
+          statusCode: "408",
+          message: "차트 조회 대기시간 한도를 초과했거나 조회가 취소됐습니다.",
+        },
+      };
     attempts += 1;
-    const { data, error } = await downloadOnce(client, bucket, path, timeoutMs);
+    const { data, error } = await downloadOnce(
+      client,
+      bucket,
+      path,
+      Math.min(timeoutMs, remaining),
+      options,
+    );
     if (!error && data) return { status: "ok", data, attempts };
     const failure = error ?? { message: "<none>" };
     if (isStorageObjectMissing(failure)) return { status: "missing", attempts };
     const retriesUsed = attempts - 1;
-    if (!isTransientStorageReadError(failure) || retriesUsed >= retries)
+    if (options.signal?.aborted || !isTransientStorageReadError(failure) || retriesUsed >= retries)
       return { status: "failed", error: failure, attempts };
     const delayMs = delays.length ? (delays[Math.min(retriesUsed, delays.length - 1)] ?? 0) : 0;
+    if (Date.now() + delayMs >= deadline) return { status: "failed", error: failure, attempts };
     options.onRetry?.({ attempt: attempts, delayMs, error: failure });
-    if (delayMs > 0) await sleep(delayMs);
+    if (delayMs > 0)
+      await (options.sleep ? options.sleep(delayMs) : retrySleep(delayMs, options.signal));
   }
 }

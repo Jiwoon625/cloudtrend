@@ -1,3 +1,4 @@
+import { ChartPreparationNotice } from "@/components/ChartPreparationNotice";
 import { KrPreliminaryNotice } from "@/components/KrPreliminaryNotice";
 import { screeningSession } from "@/lib/screeningSession";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -279,6 +280,7 @@ function DashboardContent({
   return (
     <>
       <KrPreliminaryNotice publication={summary.krPublication} />
+      {!summary.savedResultCompatibility && <ChartPreparationNotice identity={summary} />}
       {summary.savedResultCompatibility && (
         <p role="status" className="mb-3 rounded border p-3 text-sm">
           이전 저장결과 · 기준일 {summary.asOfDate} · 계산 시각{" "}

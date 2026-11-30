@@ -1,8 +1,12 @@
+import {
+  downloadStorageObject,
+  storageReadBudget,
+  type StorageReadRetryOptions,
+} from "./storageReadRetry";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
 import { chartPath } from "./instrumentChartContract";
 import { readChartBundle, type PriceChart } from "./instrumentChartStore.server";
-import { downloadFreshObject } from "./freshStorage";
 import {
   strategyMarket,
   validMasterDay,
@@ -31,13 +35,12 @@ async function readSignal(
   client: SupabaseClient,
   path: string,
   row: MasterRow,
+  budget: StorageReadRetryOptions,
 ): Promise<MasterExit | null> {
-  const { data, error } = await downloadFreshObject(client, bucketName, path);
-  if (error) {
-    if (String(error.statusCode) === "404" || /object not found/i.test(error.message)) return null;
-    throw new Error("청산신호 조회 실패");
-  }
-  if (!data) return null;
+  const result = await downloadStorageObject(client, bucketName, path, { ...budget, fresh: true });
+  if (result.status === "missing") return null;
+  if (result.status === "failed") throw new Error("청산신호 조회 실패");
+  const data = result.data;
   const signal = JSON.parse(await data.text()) as MasterExit;
   if (
     signal.symbol !== row.symbol ||
@@ -66,6 +69,7 @@ export async function loadMasterPriceExits(
   snapshot: MasterSnapshot | null,
   kr: DashboardIndex | null,
   now = new Date(),
+  budget: StorageReadRetryOptions = storageReadBudget(),
 ): Promise<Record<string, MasterExit>> {
   if (snapshot?.reviewStatus !== "confirmed") return {};
   const today = now.toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
@@ -79,7 +83,7 @@ export async function loadMasterPriceExits(
   const chart = (path: string) => {
     let pending = charts.get(path);
     if (!pending) {
-      pending = readChartBundle<PriceChart>(client, uid, path);
+      pending = readChartBundle<PriceChart>(client, uid, path, budget);
       charts.set(path, pending);
     }
     return pending;
@@ -89,7 +93,7 @@ export async function loadMasterPriceExits(
     result[row.symbol] = masterExitPending(row);
     try {
       const path = signalPath(uid, row);
-      const prior = await readSignal(client, path, row);
+      const prior = await readSignal(client, path, row, budget);
       if (prior) {
         if (prior.signalDate! > today || (prior.signalDate === today && !afterClose)) continue;
         const sameDateMark = kr?.rows.find(
@@ -145,7 +149,7 @@ export async function loadMasterPriceExits(
           cacheControl: "0",
         });
       if (error && !/already exists|duplicate/i.test(error.message)) continue;
-      const saved = await readSignal(client, path, row);
+      const saved = await readSignal(client, path, row, budget);
       if (saved) result[row.symbol] = saved;
     } catch {
       // A storage failure or incomplete price series is unknown, never a negative stop.
