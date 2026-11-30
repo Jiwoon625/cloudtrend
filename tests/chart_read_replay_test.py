@@ -51,6 +51,27 @@ class ReplayTest(unittest.TestCase):
                 module.prepare()
             run.assert_not_called()
 
+    def test_latest_selection_freezes_current_file_instead_of_an_old_session(self):
+        self.test_prepare_pins_bytes_and_never_requests_publication()
+        config = Path('.github/operations/chart-read-regression.json')
+        pin = json.loads(config.read_text())
+        pin['latestInSameFolder'] = True
+        config.write_text(json.dumps(pin))
+        # Use the already validated fixture archive but a newer provider-selected file ID.
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('prepared/results/run/screening-bundle.json', json.dumps({'result': self.analysis}))
+            z.writestr('adapter-receipt.json', json.dumps({'originalManifestFileId': 'new-manifest-id', 'originalManifestSha256': 'new-hash'}))
+            z.writestr('execution-receipt.json', json.dumps({'status': 'COMPLETED_PUBLISHED', 'fullChartsPrepared': True}))
+        raw = archive.getvalue()
+        with patch.object(module, 'Drive') as drive, patch.object(module.subprocess, 'run') as run:
+            drive.return_value.download.return_value = raw
+            drive.return_value.call.side_effect = [b'{"parents":["existing-private-folder"]}', json.dumps({'files': [{'id': 'new-result-id', 'name': 'drive-history-result-new.zip', 'md5Checksum': hashlib.md5(raw).hexdigest()}]}).encode()]
+            module.prepare()
+            drive.return_value.download.assert_called_once_with('new-result-id')
+            self.assertIn('new-manifest-id', run.call_args.args[0])
+            self.assertEqual(json.loads((self.root / 'pin.json').read_text())['resultFileId'], 'new-result-id')
+
     def compare(self, changed=False):
         self.root.mkdir(parents=True)
         (self.root / 'expected.json').write_text(json.dumps({'result': self.analysis}))

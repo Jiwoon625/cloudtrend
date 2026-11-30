@@ -1,3 +1,4 @@
+import { prepareVerifiedCharts } from "../src/lib/chartPreparation.server";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -15,8 +16,7 @@ import {
 } from "../src/lib/driveResultPublication";
 import { savedOperationalIdentity } from "../src/lib/screeningInputIdentity";
 import { loadOperationalIndex } from "../src/lib/operationalUnderlyingIndex.server";
-import { restoreChartContext, warmRecentCharts } from "../src/lib/instrumentChartStore.server";
-import { warmFullInstrumentCharts } from "../src/lib/fullInstrumentCharts.server";
+import { restoreChartContext } from "../src/lib/instrumentChartStore.server";
 import { etfInstrumentChartSeries } from "../src/lib/engine/etfInstrumentChart";
 import { etfPartialEvidence } from "../src/lib/etfPartialEvidence";
 import { buildFullUniverseSectorDataset } from "../src/lib/engine/sectorRotationFullUniverse";
@@ -317,9 +317,8 @@ export async function repairDriveCharts(directory = "drive-chart-work") {
     }
     await assertCurrent();
     boundary.enable();
-    await warmRecentCharts(client, owner, saved, ctx);
-    await stage("recent-charts-ready");
-    const coverage = await warmFullInstrumentCharts(client, owner, saved, ctx, {
+    const { coverage } = await prepareVerifiedCharts(client, owner, saved, ctx, {
+      assertCurrent,
       includeStocks: request.includeStocks === true,
       progress: async (completed, total) => {
         if (completed % 64 === 0 || completed === total) {

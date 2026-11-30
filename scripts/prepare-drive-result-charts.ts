@@ -1,12 +1,10 @@
-import { writeChartPreparationStatus } from "../src/lib/chartPreparation.server";
-import { storageReadBudget } from "../src/lib/storageReadRetry";
+import { prepareVerifiedCharts } from "../src/lib/chartPreparation.server";
 /** Derive recent and full chart results from verified inputs; never uploads source CSV. */
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { parseManualMarketDataWithReferences } from "../src/lib/krxReviewReferenceParser";
-import { restoreChartContext, warmRecentCharts } from "../src/lib/instrumentChartStore.server";
-import { warmFullInstrumentCharts } from "../src/lib/fullInstrumentCharts.server";
+import { restoreChartContext } from "../src/lib/instrumentChartStore.server";
 import { loadOperationalIndex } from "../src/lib/operationalUnderlyingIndex.server";
 import { savedOperationalIdentity } from "../src/lib/screeningInputIdentity";
 import { trustedSupabaseClient, downloadJson } from "./analysis-run-store";
@@ -84,26 +82,8 @@ export async function prepareDriveCharts(root: string) {
   );
   receipt.chartPreparation = { status: "PREPARING", recent: false, full: false };
   await writeFile(receiptPath, JSON.stringify(receipt, null, 2));
-  const budget = { ...storageReadBudget(40 * 60_000), timeoutMs: 20_000 };
-  const publishState = (status: "PREPARING" | "INCOMPLETE" | "COMPLETED_VERIFIED") =>
-    writeChartPreparationStatus(client, owner, {
-      version: "chart-preparation-v1",
-      inputFingerprint: receipt.publication.inputFingerprint,
-      resultDigest: receipt.publication.resultDigest,
-      status,
-      recent: receipt.chartPreparation.recent,
-      full: receipt.chartPreparation.full,
-      updatedAt: new Date().toISOString(),
-    });
   try {
-    await publishState("PREPARING");
-    await warmRecentCharts(client, owner, receipt.publication, ctx, budget);
-    receipt.chartPreparation.recent = true;
-    await writeFile(receiptPath, JSON.stringify(receipt, null, 2));
-    const coverage = await warmFullInstrumentCharts(client, owner, receipt.publication, ctx, {
-      includeStocks: true,
-      readOptions: budget,
-    });
+    const { coverage } = await prepareVerifiedCharts(client, owner, receipt.publication, ctx);
     receipt.chartPreparation = {
       status: "COMPLETED_VERIFIED",
       recent: true,
@@ -112,13 +92,9 @@ export async function prepareDriveCharts(root: string) {
       stocks: coverage.filter((item) => item.kind === "STOCK").length,
       readbackVerified: true,
     };
-    await publishState("COMPLETED_VERIFIED");
     console.log(JSON.stringify({ chartPreparation: receipt.chartPreparation }));
   } catch (error) {
     receipt.chartPreparation.status = "INCOMPLETE";
-    await publishState("INCOMPLETE").catch(() =>
-      console.warn("차트 미완료 상태 저장 실패: 완료로 간주하지 않습니다."),
-    );
     throw error;
   } finally {
     await writeFile(receiptPath, JSON.stringify(receipt, null, 2));

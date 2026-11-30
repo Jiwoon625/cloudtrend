@@ -2,7 +2,12 @@ import { gzipSync, gunzipSync } from "node:zlib";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { chartPreparationPath, type ChartPreparationStatus } from "./chartPreparation";
 import { chartReadyPath, type ChartIdentity } from "./instrumentChartContract";
-import { readChartBundle } from "./instrumentChartStore.server";
+import {
+  readChartBundle,
+  warmRecentCharts,
+  type ChartContext,
+} from "./instrumentChartStore.server";
+import { warmFullInstrumentCharts } from "./fullInstrumentCharts.server";
 import {
   downloadStorageObject,
   storageReadBudget,
@@ -24,6 +29,56 @@ export async function writeChartPreparationStatus(
   if (error) throw new Error("차트 준비 상태 저장 실패");
 }
 
+/** Both publication and repair must transition the same revision status after readback. */
+export async function prepareVerifiedCharts(
+  client: SupabaseClient,
+  uid: string,
+  identity: ChartIdentity,
+  ctx: ChartContext,
+  options: {
+    includeStocks?: boolean;
+    readOptions?: StorageReadRetryOptions;
+    progress?: (completed: number, total: number) => Promise<void> | void;
+    assertCurrent?: () => Promise<void>;
+  } = {},
+) {
+  const budget = options.readOptions ?? { ...storageReadBudget(40 * 60_000), timeoutMs: 20_000 };
+  let recent = false;
+  const save = (status: ChartPreparationStatus["status"], full = false) =>
+    writeChartPreparationStatus(client, uid, {
+      version: "chart-preparation-v1",
+      inputFingerprint: identity.inputFingerprint,
+      resultDigest: identity.resultDigest,
+      status,
+      recent,
+      full,
+      updatedAt: new Date().toISOString(),
+    });
+  try {
+    await options.assertCurrent?.();
+    await save("PREPARING");
+    await warmRecentCharts(client, uid, identity, ctx, budget);
+    recent = true;
+    await save("PREPARING");
+    const coverage = await warmFullInstrumentCharts(client, uid, identity, ctx, {
+      includeStocks: options.includeStocks !== false,
+      readOptions: budget,
+      ...(options.progress ? { progress: options.progress } : {}),
+    });
+    await options.assertCurrent?.();
+    const full =
+      options.includeStocks !== false ||
+      ctx.analysis.rows.every((row) => row.instrument.instrumentType === "ETF");
+    await save(full ? "COMPLETED_VERIFIED" : "INCOMPLETE", full);
+    return { coverage, recent, full };
+  } catch (error) {
+    await save("INCOMPLETE").catch(() =>
+      console.warn("차트 미완료 상태 저장 실패: 완료로 간주하지 않습니다."),
+    );
+    throw error;
+  }
+}
+
 /** Status is independent of screening scores/digests and scoped to the current owner/revision. */
 export async function readChartPreparationStatus(
   client: SupabaseClient,
@@ -38,7 +93,8 @@ export async function readChartPreparationStatus(
     full = false,
   ): ChartPreparationStatus => ({
     version: "chart-preparation-v1",
-    ...identity,
+    inputFingerprint: identity.inputFingerprint,
+    resultDigest: identity.resultDigest,
     status,
     recent,
     full,
