@@ -1,3 +1,9 @@
+import { readChartPreparationStatus } from "./chartPreparation.server";
+import {
+  storageReadBudget,
+  storageBudgetFetch,
+  type StorageReadRetryOptions,
+} from "./storageReadRetry";
 import { currentDriveGeneration, type DriveResultPublication } from "./driveResultPublication";
 import { createHash } from "node:crypto";
 import { loadOperationalIndex } from "./operationalUnderlyingIndex.server";
@@ -45,13 +51,16 @@ function validate(input: Input): Input {
     throw new Error("Invalid chart revision");
   return input;
 }
-async function session(input: Input) {
+async function session(input: Input, budget: StorageReadRetryOptions) {
   const client = createClient(
     import.meta.env["VITE_SUPABASE_URL"] || "https://ahbvrtugugwnbrfnbxzp.supabase.co",
     import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
       "sb_publishable_j1o5NMjbXz7UA1CsbCj1dA_hiMBgBlE",
     {
-      global: { headers: { Authorization: `Bearer ${input.accessToken}` } },
+      global: {
+        headers: { Authorization: `Bearer ${input.accessToken}` },
+        fetch: storageBudgetFetch(budget),
+      },
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     },
   );
@@ -173,24 +182,27 @@ const warming = new Map<string, Promise<{ buckets: number }>>();
 export const warmInstrumentChartsServer = createServerFn({ method: "POST" })
   .inputValidator(validate)
   .handler(async ({ data }) => {
-    const ctx = await session(data),
+    const budget = storageReadBudget(30_000);
+    const ctx = await session(data, budget),
       key = `${ctx.uid}:${data.inputFingerprint}:${data.resultDigest}:${stableCacheJson(mergeScoringConfig(data.config))}`;
     const ready = await readChartBundle<{ buckets: number }>(
       ctx.client,
       ctx.uid,
       chartReadyPath(data, "scored"),
+      budget,
     );
     const etfReady = await readChartBundle<{ buckets: number }>(
       ctx.client,
       ctx.uid,
       chartReadyPath(data, "etf"),
+      budget,
     );
     if (ready?.["ready"] && etfReady?.["ready"]) return ready["ready"];
     const existing = warming.get(key);
     if (existing) return existing;
     const promise = (async () => {
       const ready = await context(data, ctx);
-      return await warmRecentCharts(ctx.client, ctx.uid, data, ready);
+      return await warmRecentCharts(ctx.client, ctx.uid, data, ready, budget);
     })().finally(() => warming.delete(key));
     warming.set(key, promise);
     return await promise;
@@ -212,8 +224,9 @@ export async function getInstrumentChartForSession(data: Input) {
     data.kind !== "etf-prices"
   )
     throw new Error("Invalid chart kind");
+  const budget = storageReadBudget();
   const path = chartPath(data, symbol, data.range, data.kind),
-    ctx = await session(data);
+    ctx = await session(data, budget);
   if (
     data.kind.startsWith("etf") &&
     !ctx.analysis.rows.some(
@@ -221,7 +234,7 @@ export async function getInstrumentChartForSession(data: Input) {
     )
   )
     throw new Error("분석 결과에 없는 ETF입니다.");
-  const cached = await readChartBundle<ChartBundle>(ctx.client, ctx.uid, path);
+  const cached = await readChartBundle<ChartBundle>(ctx.client, ctx.uid, path, budget);
   if (cached?.[symbol]) return cached[symbol]!;
 
   // All 120-day price caches were already written at publication, including
@@ -233,6 +246,7 @@ export async function getInstrumentChartForSession(data: Input) {
       ctx.client,
       ctx.uid,
       chartPath(data, symbol, "120", "prices"),
+      budget,
     );
     const prices = prior?.[symbol];
     if (
@@ -260,5 +274,23 @@ export async function getInstrumentChartForSession(data: Input) {
     data.kind,
     true,
     true,
+    budget,
   );
 }
+
+export const getChartPreparationStatusServer = createServerFn({ method: "POST" })
+  .inputValidator(validate)
+  .handler(async ({ data }) => {
+    const budget = storageReadBudget();
+    const ctx = await session(data, budget);
+    return readChartPreparationStatus(
+      ctx.client,
+      ctx.uid,
+      data,
+      {
+        stocks: ctx.analysis.rows.filter((row) => row.instrument.instrumentType !== "ETF").length,
+        etfs: ctx.analysis.rows.filter((row) => row.instrument.instrumentType === "ETF").length,
+      },
+      budget,
+    );
+  });

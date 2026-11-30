@@ -1,10 +1,10 @@
+import { prepareVerifiedCharts } from "../src/lib/chartPreparation.server";
 /** Derive recent and full chart results from verified inputs; never uploads source CSV. */
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { parseManualMarketDataWithReferences } from "../src/lib/krxReviewReferenceParser";
-import { restoreChartContext, warmRecentCharts } from "../src/lib/instrumentChartStore.server";
-import { warmFullInstrumentCharts } from "../src/lib/fullInstrumentCharts.server";
+import { restoreChartContext } from "../src/lib/instrumentChartStore.server";
 import { loadOperationalIndex } from "../src/lib/operationalUnderlyingIndex.server";
 import { savedOperationalIdentity } from "../src/lib/screeningInputIdentity";
 import { trustedSupabaseClient, downloadJson } from "./analysis-run-store";
@@ -83,12 +83,7 @@ export async function prepareDriveCharts(root: string) {
   receipt.chartPreparation = { status: "PREPARING", recent: false, full: false };
   await writeFile(receiptPath, JSON.stringify(receipt, null, 2));
   try {
-    await warmRecentCharts(client, owner, receipt.publication, ctx);
-    receipt.chartPreparation.recent = true;
-    await writeFile(receiptPath, JSON.stringify(receipt, null, 2));
-    const coverage = await warmFullInstrumentCharts(client, owner, receipt.publication, ctx, {
-      includeStocks: true,
-    });
+    const { coverage } = await prepareVerifiedCharts(client, owner, receipt.publication, ctx);
     receipt.chartPreparation = {
       status: "COMPLETED_VERIFIED",
       recent: true,

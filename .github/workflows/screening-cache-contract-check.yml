@@ -3,6 +3,21 @@ name: Screening cache contract check
 on:
   pull_request:
     paths:
+      - src/lib/storageReadRetry.ts
+      - src/lib/fullInstrumentCharts.server.ts
+      - src/lib/chartPreparation*
+      - src/lib/manualMasterPriceExit*
+      - src/components/ChartPreparationNotice.tsx
+      - tests/storage-read-*.test.ts
+      - tests/chart-preparation*.test.*
+      - tests/full-instrument-charts.test.ts
+      - tests/chart-read-regression.test.ts
+      - tests/manual-master-price-exit-storage.test.ts
+      - vitest.charts.config.ts
+      - scripts/prepare-drive-result-charts.ts
+      - scripts/chart-read-production-replay.py
+      - tests/chart_read_replay_test.py
+      - .github/operations/chart-read-regression.json
       - src/lib/instrumentChart*
       - src/lib/engine/instrumentChart.ts
       - src/lib/sourceRegistry*.ts

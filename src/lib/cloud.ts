@@ -1,3 +1,4 @@
+import { downloadStorageObject, type StorageReadRetryOptions } from "./storageReadRetry";
 import { createClient } from "@supabase/supabase-js";
 import { downloadFreshObject } from "./freshStorage";
 import { isMutableViewObject } from "./mutableViewObject";
@@ -94,7 +95,19 @@ export async function writeTextObject(path: string, text: string, contentType = 
   return body.size;
 }
 
-export async function readBinaryObject(path: string): Promise<Uint8Array | null> {
+export async function readBinaryObject(
+  path: string,
+  options?: StorageReadRetryOptions,
+): Promise<Uint8Array | null> {
+  if (options) {
+    const result = await downloadStorageObject(supabase, BUCKET, path, {
+      ...options,
+      fresh: isMutableViewObject(path),
+    });
+    if (result.status === "missing") return null;
+    if (result.status === "failed") throw new Error(`차트 조회 실패: ${result.error.message}`);
+    return new Uint8Array(await result.data.arrayBuffer());
+  }
   const { data, error } = await (isMutableViewObject(path)
     ? downloadFreshObject(supabase, BUCKET, path)
     : supabase.storage.from(BUCKET).download(path));
