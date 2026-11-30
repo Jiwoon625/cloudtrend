@@ -116,38 +116,3 @@ jobs:
             echo '\`\`\`'
           } > /tmp/comment.md
           gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -f "body=$(cat /tmp/comment.md)"
-
-  operating-result-regression:
-    # Forks cannot receive the existing private data credentials.
-    if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-    env:
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      SUPABASE_USER_ID: ${{ secrets.SUPABASE_USER_ID }}
-      GOOGLE_DRIVE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS_JSON }}
-      DRIVE_HISTORY_DIRECTORY: chart-read-audit-work/replay
-      PUBLISH_DASHBOARD: "false"
-      NODE_OPTIONS: --max-old-space-size=5120
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: npm ci --ignore-scripts
-      - run: python -m unittest discover -s tests -p chart_read_replay_test.py
-      - run: python scripts/chart-read-production-replay.py prepare
-      - run: npx vite-node --config scripts/drive-screening.config.ts scripts/build-signal-manifest.ts
-      - name: Replay pinned operating inputs without publication
-        run: npx vite-node --config scripts/drive-screening.config.ts scripts/run-drive-history-screening.ts > chart-read-audit-work/replay.log 2>&1
-      - name: Compare every score and signal and save evidence to private Drive
-        run: python scripts/chart-read-production-replay.py compare

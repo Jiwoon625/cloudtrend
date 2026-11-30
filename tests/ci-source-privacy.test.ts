@@ -59,6 +59,18 @@ describe("public PR validation source privacy", () => {
     expect(readWorkflow(name)).not.toMatch(/secrets\.SUPABASE|secrets\.SUPABASE_USER_ID/);
   });
 
+  it("keeps operating chart replay manual-only after synthetic validation", () => {
+    const chart = readWorkflow("chart-read-production-regression.yml");
+    const [validate, manual] = chart.split("  manual_source:\n");
+    expect(validate).toContain("workflow_dispatch:");
+    expect(validate).not.toContain("pull_request:");
+    expect(validate).not.toContain("secrets.");
+    expect(manual).toContain("if: github.event_name == 'workflow_dispatch'");
+    expect(manual).toContain("needs: validate");
+    expect(manual).toMatch(/PUBLISH_DASHBOARD: ["']false["']/);
+    expect(chart).not.toContain("actions/upload-artifact");
+  });
+
   it("keeps existing US screening and KOSPI advancement outside pull requests", () => {
     const [usValidate, usScreen] = readWorkflow("us-prospective-screening.yml").split(
       "  screen:\n",
