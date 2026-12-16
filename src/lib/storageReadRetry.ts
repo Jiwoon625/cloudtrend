@@ -25,7 +25,13 @@ export interface StorageReadRetryOptions {
   timeoutMs?: number | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
   onRetry?:
-    ((info: { attempt: number; delayMs: number; error: StorageReadErrorLike }) => void) | undefined;
+    | ((info: {
+        attempt: number;
+        maxAttempts: number;
+        delayMs: number;
+        error: StorageReadErrorLike;
+      }) => void)
+    | undefined;
 }
 
 export type StorageReadOutcome =
@@ -36,6 +42,13 @@ export type StorageReadOutcome =
 /** One first attempt plus three backoff retries: 500ms, 1000ms, 2000ms. */
 export const STORAGE_READ_RETRIES = 3;
 export const STORAGE_READ_RETRY_DELAYS_MS = [500, 1000, 2000] as const;
+/** Full chart verification keeps retrying longer: CDN 403/5xx can last tens of seconds
+ * (2026-12-16 repair attempt 1: two symbols still 403 after 4 attempts).
+ * One first attempt plus five retries: 500ms, 1000ms, 2000ms, 4000ms, 8000ms (15.5s total). */
+export const STORAGE_VERIFY_READ_RETRIES = 5;
+export const STORAGE_VERIFY_READ_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000] as const;
+/** Hard ceiling so a caller-supplied retry count stays bounded. */
+export const STORAGE_READ_MAX_RETRIES = 8;
 export const STORAGE_READ_ATTEMPT_TIMEOUT_MS = 20_000;
 export const STORAGE_READ_TOTAL_TIMEOUT_MS = 85_000;
 export const INTERACTIVE_STORAGE_READ_MS = 8_000;
@@ -193,8 +206,12 @@ export async function downloadStorageObject(
   path: string,
   options: StorageReadRetryOptions = {},
 ): Promise<StorageReadOutcome> {
-  const retries = Math.min(3, Math.max(0, Math.floor(options.retries ?? STORAGE_READ_RETRIES)));
+  const retries = Math.min(
+    STORAGE_READ_MAX_RETRIES,
+    Math.max(0, Math.floor(options.retries ?? STORAGE_READ_RETRIES)),
+  );
   const delays = options.delaysMs ?? STORAGE_READ_RETRY_DELAYS_MS;
+  const maxAttempts = retries + 1;
   const timeoutMs = options.timeoutMs ?? STORAGE_READ_ATTEMPT_TIMEOUT_MS;
   const deadline = Math.min(
     options.deadlineMs ?? Infinity,
@@ -228,7 +245,7 @@ export async function downloadStorageObject(
       return { status: "failed", error: failure, attempts };
     const delayMs = delays.length ? (delays[Math.min(retriesUsed, delays.length - 1)] ?? 0) : 0;
     if (Date.now() + delayMs >= deadline) return { status: "failed", error: failure, attempts };
-    options.onRetry?.({ attempt: attempts, delayMs, error: failure });
+    options.onRetry?.({ attempt: attempts, maxAttempts, delayMs, error: failure });
     if (delayMs > 0)
       await (options.sleep ? options.sleep(delayMs) : retrySleep(delayMs, options.signal));
   }

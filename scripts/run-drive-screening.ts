@@ -33,6 +33,7 @@ import { publishDriveResult, maybeDriveHead } from "./publish-drive-result";
 import { stableCacheJson } from "../src/lib/screeningCacheContract";
 import { carryPublishedParentContracts, driveSourceBinding } from "./drive-parent-contracts";
 import type { DriveResultSource } from "../src/lib/driveResultPublication";
+import { logStage } from "../src/lib/pipelineStageLog";
 
 interface PreparedRun {
   version: string;
@@ -158,6 +159,11 @@ export async function runDriveScreening(
   await mkdir(directory, { recursive: true });
   const save = () => writeFile(receiptPath, JSON.stringify(receipt, null, 2));
   await save();
+  logStage("drive-run-prepared", {
+    mode: spec.mode,
+    phase: publication.phase,
+    parts: parts.length,
+  });
   try {
     if (spec.mode !== "supabase") {
       // Use the established historical sources, then overlay verified Drive daily rows.
@@ -427,6 +433,7 @@ export async function runDriveScreening(
         }
         await writeFile(path.join(cache, "index.json"), JSON.stringify(files));
       }
+      logStage("drive-sources-validated", { sources: inputs.length });
       const result = await runScreening(
         ["--supabase-user-id", userId, "--output", path.join(directory, "results"), "--force"],
         inputs,
@@ -441,6 +448,7 @@ export async function runDriveScreening(
         },
       );
       receipt["phase"] = result?.summary.krPublication?.phase ?? "FINAL";
+      logStage("drive-screening-calculated", { phase: receipt["phase"] });
       if (spec.mode === "publish") {
         if (!result) throw new Error("Calculated Drive result is missing");
         const published = await publishDriveResult({
@@ -455,6 +463,7 @@ export async function runDriveScreening(
         receipt["publication"] = published;
         receipt["dashboardPublished"] = true;
         receipt["sourceUploads"] = 0;
+        logStage("drive-dashboard-published");
       }
     } else {
       for (const part of parts) {

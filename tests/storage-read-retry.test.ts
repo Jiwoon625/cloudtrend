@@ -165,6 +165,22 @@ describe("read retry with backoff", () => {
     ).toMatchObject({ status: "failed", attempts: 1 });
     expect(download).toHaveBeenCalledTimes(1);
   });
+
+  test("caller can request more than three retries for full verification", async () => {
+    const sleeps: number[] = [];
+    const { client, download } = scriptedStorage({
+      data: null,
+      error: { statusCode: "503", message: "Service Unavailable" },
+    });
+    const outcome = await downloadStorageObject(client, "bucket", "owner/a.json.gz", {
+      retries: 5,
+      delaysMs: [10, 20, 30, 40, 50],
+      sleep: async (ms) => void sleeps.push(ms),
+    });
+    expect(outcome).toMatchObject({ status: "failed", attempts: 6 });
+    expect(download).toHaveBeenCalledTimes(6);
+    expect(sleeps).toEqual([10, 20, 30, 40, 50]);
+  });
 });
 
 describe("chart bundle read", () => {
@@ -253,5 +269,50 @@ describe("full-history verification", () => {
     expect(coverage).toHaveLength(1);
     expect(coverage[0]).toMatchObject({ symbol: ETF_CHART_TEST_SYMBOL, kind: "ETF", points: 140 });
     expect(fullReads).toBeGreaterThanOrEqual(3);
+  });
+
+  test("only failed symbols are re-verified once after a transient readback failure", async () => {
+    const ctx = {
+      ...runFullMarketAnalysis(createEtfChartFixture(140), DEFAULT_SCORING_CONFIG),
+      config: DEFAULT_SCORING_CONFIG,
+    };
+    const identity = { inputFingerprint: "e".repeat(64), resultDigest: "f".repeat(64) };
+    const files = new Map<string, Uint8Array>();
+    const upload = vi.fn(async (key: string, value: Uint8Array) => {
+      files.set(key, value);
+      return { error: null };
+    });
+    const original = async (key: string): Promise<RawDownload> =>
+      files.has(key)
+        ? { data: new Blob([files.get(key)! as BlobPart]), error: null }
+        : { data: null, error: { statusCode: "404", message: "Object not found" } };
+    const fullPath = `owner/${chartPath(identity, ETF_CHART_TEST_SYMBOL, "all", "etf")}`;
+    let fullReads = 0;
+    const download = vi.fn(async (key: string) => {
+      if (key === fullPath) {
+        fullReads += 1;
+        // Read 1 is the cache probe; reads 2..7 exhaust the first-pass 6 attempts (1 + 5
+        // retries) with transient 403s. The recheck pass reads the stored bundle after that.
+        if (fullReads >= 2 && fullReads <= 7)
+          return { data: null, error: { statusCode: "403", message: "Forbidden" } };
+      }
+      return original(key);
+    });
+    const client = { storage: { from: () => ({ upload, download }) } } as unknown as SupabaseClient;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    await warmRecentEtfCharts(client, "owner", identity, ctx);
+    const coverage = await warmFullInstrumentCharts(client, "owner", identity, ctx, {
+      readOptions: { retries: 5, delaysMs: [0, 0, 0, 0, 0] },
+    });
+
+    expect(coverage).toHaveLength(1);
+    expect(coverage[0]).toMatchObject({ symbol: ETF_CHART_TEST_SYMBOL, kind: "ETF", points: 140 });
+    expect(fullReads).toBeGreaterThanOrEqual(8);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("재확인"));
+    expect(info.mock.calls.some(([line]) => String(line).includes("full-history-recheck"))).toBe(
+      true,
+    );
   });
 });

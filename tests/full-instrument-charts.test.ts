@@ -13,10 +13,15 @@ function fixture() {
     config: DEFAULT_SCORING_CONFIG,
   };
   const files = new Map<string, Uint8Array>();
-  const upload = vi.fn(async (key: string, value: Uint8Array) => {
-    files.set(key, value);
-    return { error: null };
-  });
+  const upload = vi.fn(
+    async (
+      key: string,
+      value: Uint8Array,
+    ): Promise<{ error: { statusCode?: string; message?: string } | null }> => {
+      files.set(key, value);
+      return { error: null };
+    },
+  );
   const download = vi.fn(async (key: string) =>
     files.has(key)
       ? { data: new Blob([files.get(key)! as BlobPart]), error: null }
@@ -43,6 +48,26 @@ test("full ETF charts retain missing warmup and verify stored recent/full overla
   const before = upload.mock.calls.filter(([key]) => key === fullPath).length;
   expect(await warmFullInstrumentCharts(client, "owner", identity, ctx)).toEqual(coverage);
   expect(upload.mock.calls.filter(([key]) => key === fullPath)).toHaveLength(before);
+});
+
+test("a transient Storage upload failure is retried for the chart bundle", async () => {
+  const { ctx, client, files, upload } = fixture();
+  await warmRecentEtfCharts(client, "owner", identity, ctx);
+  const fullPath = `owner/${chartPath(identity, "360750", "all", "etf")}`;
+  const original = upload.getMockImplementation()!;
+  let failedOnce = false;
+  upload.mockImplementation(async (key: string, value: Uint8Array) => {
+    if (key === fullPath && !failedOnce) {
+      failedOnce = true;
+      return { error: { statusCode: "503", message: "Service Unavailable" } };
+    }
+    return original(key, value);
+  });
+  const coverage = await warmFullInstrumentCharts(client, "owner", identity, ctx);
+  expect(coverage).toHaveLength(1);
+  expect(failedOnce).toBe(true);
+  expect(files.has(fullPath)).toBe(true);
+  expect(upload.mock.calls.filter(([key]) => key === fullPath)).toHaveLength(2);
 });
 
 test("failed full-history storage readback never receives a completion marker", async () => {

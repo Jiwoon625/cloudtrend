@@ -14,6 +14,7 @@ import { hydrateScreeningSnapshot } from "../src/lib/screeningSnapshotStorage";
 import { completeScreeningPublication } from "../src/lib/screeningPublication.server";
 import { MODEL_ACCOUNTING_START } from "../src/lib/ledger/modelSeries";
 import { memory } from "./screening-memory";
+import { logStage } from "../src/lib/pipelineStageLog";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -124,6 +125,7 @@ function parseInputs(inputs: Awaited<ReturnType<typeof loadAnalysisSourceInputs>
   memory("parse-start");
   const parsed = parseManualMarketData(inputs.map((input) => input.text));
   memory("parse-end");
+  logStage("screening-inputs-parsed", { sources: inputs.length });
   return parsed;
 }
 
@@ -134,6 +136,10 @@ function analyzeInputs(
 ) {
   const result = runCurrentScreening(parsed.dataset, config);
   memory("analysis-end");
+  logStage("screening-analysis-completed", {
+    rows: result.analysis.rows.length,
+    asOfDate: result.analysis.asOfDate,
+  });
   return { ...result, stats: parsed.stats, journalDataset: parsed.dataset };
 }
 
@@ -172,6 +178,7 @@ export async function runScreening(
   );
   const preliminary = krPublication.phase === "PRELIMINARY";
   memory("inputs-loaded");
+  logStage("screening-inputs-loaded", { sources: inputs.length, preliminary });
   const currentCodeVersion = codeVersion();
   const dataVersion = `sha256:${sha256(
     inputs
@@ -347,6 +354,7 @@ export async function runScreening(
     });
 
     memory("cache-publish-end");
+    logStage("screening-cache-published");
     await saveScreeningStages(client, options.supabaseUserId, runId, pipelineStatus);
     if (!preliminary) {
       await runSignalJournalStage(
@@ -403,7 +411,9 @@ export async function runScreening(
 
   releaseSourcePayloads(inputs);
   memory("publish-end");
+  logStage("screening-published", { upload: options.upload });
   if (options.upload && webCache && !preliminary) {
+    logStage("screening-recent-charts-starting");
     try {
       const ctx = { dataset, analysis, config, operationalIndex };
       await publishRecentPrices(
@@ -414,7 +424,11 @@ export async function runScreening(
         ctx,
       );
       await warmRecentCharts(client, options.supabaseUserId, webCache, ctx);
+      logStage("screening-recent-charts-prepared");
     } catch (error) {
+      logStage("screening-recent-charts-failed", {
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+      });
       process.stderr.write(
         `차트 사전 준비 실패 (스크리닝 결과는 저장됨): ${error instanceof Error ? error.message : String(error)}\n`,
       );
@@ -422,6 +436,7 @@ export async function runScreening(
   }
 
   memory("charts-end");
+  logStage("screening-finished");
   process.stdout.write(
     `${JSON.stringify({ reused: false, run, outputDir, resultPath: options.upload ? resultPath : null, webCache, summary }, null, 2)}\n`,
   );
