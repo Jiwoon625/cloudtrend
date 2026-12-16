@@ -28,11 +28,8 @@ import {
   type ChartIdentity,
   type ChartKind,
 } from "./instrumentChartContract";
-import {
-  downloadStorageObject,
-  STORAGE_READ_RETRIES,
-  type StorageReadRetryOptions,
-} from "./storageReadRetry";
+import { downloadStorageObject, type StorageReadRetryOptions } from "./storageReadRetry";
+import { retryIdempotentStorageUpload } from "../../scripts/storage-upload-retry";
 const BUCKET = "cloudtrend-data";
 export interface ChartContext {
   dataset: MarketDataset;
@@ -132,11 +129,13 @@ export async function readChartBundle<T>(
   // A missing bundle still means "regenerate" (null); a transient storage failure is
   // retried inside the reader so one flaky 403 cannot fail the whole screening run.
   const outcome = await downloadStorageObject(client, BUCKET, objectPath, {
-    onRetry: ({ attempt, delayMs, error }) =>
-      console.warn(
-        `차트 캐시 읽기 일시 오류, ${delayMs}ms 후 재시도 (${attempt}/${STORAGE_READ_RETRIES}): ${path} ${error.statusCode ?? ""} ${error.message ?? "<none>"}`,
-      ),
     ...(retryOptions ?? {}),
+    onRetry: ({ attempt, maxAttempts, delayMs, error }) => {
+      console.warn(
+        `차트 캐시 읽기 일시 오류, ${delayMs}ms 후 재시도 (${attempt}/${maxAttempts}): ${path} ${error.statusCode ?? ""} ${error.message ?? "<none>"}`,
+      );
+      retryOptions?.onRetry?.({ attempt, maxAttempts, delayMs, error });
+    },
   });
   if (outcome.attempts > 1)
     console.info(
@@ -168,10 +167,26 @@ async function writeBundle(
   bundle: Record<string, unknown>,
 ) {
   const bytes = gzipSync(JSON.stringify(bundle));
-  const { error } = await client.storage
-    .from(BUCKET)
-    .upload(`${uid}/${path}`, bytes, { contentType: "application/octet-stream", upsert: true });
-  if (error) throw new Error(`차트 캐시 저장 실패: ${error.message}`);
+  const objectPath = `${uid}/${path}`;
+  try {
+    // Every chart bundle is immutable for its revision and upserted as identical bytes,
+    // so a transient Storage 502/503/fetch failure is safe to repeat. Without this a single
+    // upload hiccup failed full-history verification (2026-12-14, 12-15, 12-16 runs).
+    await retryIdempotentStorageUpload(
+      async () => {
+        const { error } = await client.storage.from(BUCKET).upload(objectPath, bytes, {
+          contentType: "application/octet-stream",
+          upsert: true,
+        });
+        if (error) throw error;
+      },
+      { bucket: BUCKET, objectPath, bytes: bytes.byteLength },
+    );
+  } catch (error) {
+    throw new Error(
+      `차트 캐시 저장 실패: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 export async function publishRecentPrices(
   client: SupabaseClient,

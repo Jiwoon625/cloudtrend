@@ -11,22 +11,35 @@ import { warmFullInstrumentCharts } from "./fullInstrumentCharts.server";
 import {
   downloadStorageObject,
   storageReadBudget,
+  STORAGE_VERIFY_READ_RETRIES,
+  STORAGE_VERIFY_READ_RETRY_DELAYS_MS,
   type StorageReadRetryOptions,
 } from "./storageReadRetry";
+import { retryIdempotentStorageUpload } from "../../scripts/storage-upload-retry";
+import { logStage } from "./pipelineStageLog";
 
 export async function writeChartPreparationStatus(
   client: SupabaseClient,
   uid: string,
   value: ChartPreparationStatus,
 ) {
-  const { error } = await client.storage
-    .from("cloudtrend-data")
-    .upload(`${uid}/${chartPreparationPath(value)}`, gzipSync(JSON.stringify({ status: value })), {
-      upsert: true,
-      contentType: "application/octet-stream",
-      cacheControl: "0",
-    });
-  if (error) throw new Error("차트 준비 상태 저장 실패");
+  const objectPath = `${uid}/${chartPreparationPath(value)}`;
+  const bytes = gzipSync(JSON.stringify({ status: value }));
+  try {
+    await retryIdempotentStorageUpload(
+      async () => {
+        const { error } = await client.storage.from("cloudtrend-data").upload(objectPath, bytes, {
+          upsert: true,
+          contentType: "application/octet-stream",
+          cacheControl: "0",
+        });
+        if (error) throw error;
+      },
+      { bucket: "cloudtrend-data", objectPath, bytes: bytes.byteLength },
+    );
+  } catch {
+    throw new Error("차트 준비 상태 저장 실패");
+  }
 }
 
 /** Both publication and repair must transition the same revision status after readback. */
@@ -42,7 +55,12 @@ export async function prepareVerifiedCharts(
     assertCurrent?: () => Promise<void>;
   } = {},
 ) {
-  const budget = options.readOptions ?? { ...storageReadBudget(40 * 60_000), timeoutMs: 20_000 };
+  const budget = options.readOptions ?? {
+    ...storageReadBudget(40 * 60_000),
+    timeoutMs: 20_000,
+    retries: STORAGE_VERIFY_READ_RETRIES,
+    delaysMs: STORAGE_VERIFY_READ_RETRY_DELAYS_MS,
+  };
   let recent = false;
   const save = (status: ChartPreparationStatus["status"], full = false) =>
     writeChartPreparationStatus(client, uid, {
@@ -55,23 +73,37 @@ export async function prepareVerifiedCharts(
       updatedAt: new Date().toISOString(),
     });
   try {
+    const includeStocks = options.includeStocks !== false;
+    logStage("chart-verification-started", { includeStocks });
     await options.assertCurrent?.();
     await save("PREPARING");
     await warmRecentCharts(client, uid, identity, ctx, budget);
     recent = true;
+    logStage("recent-charts-verified");
     await save("PREPARING");
     const coverage = await warmFullInstrumentCharts(client, uid, identity, ctx, {
-      includeStocks: options.includeStocks !== false,
+      includeStocks,
       readOptions: budget,
-      ...(options.progress ? { progress: options.progress } : {}),
+      progress: async (completed, total) => {
+        if (completed === total || completed % 64 === 0)
+          logStage("full-history-charts-progress", { completed, total });
+        await options.progress?.(completed, total);
+      },
     });
     await options.assertCurrent?.();
     const full =
-      options.includeStocks !== false ||
-      ctx.analysis.rows.every((row) => row.instrument.instrumentType === "ETF");
+      includeStocks || ctx.analysis.rows.every((row) => row.instrument.instrumentType === "ETF");
     await save(full ? "COMPLETED_VERIFIED" : "INCOMPLETE", full);
+    logStage("chart-verification-completed", {
+      full,
+      etfCharts: coverage.filter((item) => item.kind === "ETF").length,
+      stockCharts: coverage.filter((item) => item.kind === "STOCK").length,
+    });
     return { coverage, recent, full };
   } catch (error) {
+    logStage("chart-verification-failed", {
+      error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+    });
     await save("INCOMPLETE").catch(() =>
       console.warn("차트 미완료 상태 저장 실패: 완료로 간주하지 않습니다."),
     );

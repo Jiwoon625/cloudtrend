@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, expect, test, vi } from "vitest";
 import { installChartRepairBoundary } from "../scripts/drive-chart-repair";
 import { KR_OWNER } from "../scripts/drive-history-inputs";
@@ -41,6 +42,15 @@ test("only verified chart uploads can be enabled; all source and ledger writes r
   expect(boundary.network.sourceGETs).toBe(0);
   boundary.restore();
   expect(globalThis.fetch).toBe(network);
+});
+
+test("final screening check reads the gzip pointer instead of the retired plain object", async () => {
+  const source = await readFile(
+    new URL("../scripts/drive-chart-repair.ts", import.meta.url),
+    "utf8",
+  );
+  expect(source).not.toContain("downloadJson<Saved>(client, cachePath)");
+  expect(source).toMatch(/const after = await downloadCachePointer<Saved>\(client, cachePath\)/);
 });
 
 test("diagnosis mode cannot be promoted to a writer", () => {

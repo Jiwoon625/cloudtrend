@@ -328,8 +328,11 @@ export async function repairDriveCharts(directory = "drive-chart-work") {
       },
     });
     await assertCurrent();
-    const after = await downloadJson<Saved>(client, cachePath);
+    // The screening pointer is stored gzip-encoded (`latest.json.gz`); read it through the
+    // same pointer helper used at the start instead of the plain `downloadJson` path.
+    const after = await downloadCachePointer<Saved>(client, cachePath);
     if (
+      !after ||
       after.inputFingerprint !== saved.inputFingerprint ||
       digest(after.payload.analysis) !== saved.resultDigest
     )

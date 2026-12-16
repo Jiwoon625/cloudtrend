@@ -9,6 +9,7 @@ import { loadOperationalIndex } from "../src/lib/operationalUnderlyingIndex.serv
 import { savedOperationalIdentity } from "../src/lib/screeningInputIdentity";
 import { trustedSupabaseClient, downloadJson } from "./analysis-run-store";
 import { downloadCachePointer } from "./screening-cache-pointer";
+import { logStage } from "../src/lib/pipelineStageLog";
 import type { AnalysisResult } from "../src/lib/engine/pipeline";
 import type { ScoringConfig } from "../src/lib/engine/scoring";
 export async function prepareDriveCharts(root: string) {
@@ -82,6 +83,7 @@ export async function prepareDriveCharts(root: string) {
   );
   receipt.chartPreparation = { status: "PREPARING", recent: false, full: false };
   await writeFile(receiptPath, JSON.stringify(receipt, null, 2));
+  logStage("chart-inputs-restored", { inputs: index.length });
   try {
     const { coverage } = await prepareVerifiedCharts(client, owner, receipt.publication, ctx);
     receipt.chartPreparation = {

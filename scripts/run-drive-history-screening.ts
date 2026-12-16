@@ -5,6 +5,7 @@ import { installDriveReadOnlyNetwork } from "./drive-history-network";
 import { runDriveScreening } from "./run-drive-screening";
 import { runScreening } from "./run-screening";
 import { prepareDriveCharts } from "./prepare-drive-result-charts";
+import { logStage } from "../src/lib/pipelineStageLog";
 
 /** A published dashboard is not a completed release while its charts are unavailable. */
 export function driveHistoryExitCode(receipt: Record<string, unknown>) {
@@ -43,6 +44,7 @@ export async function runDriveHistoryScreening(directory: string, publishDashboa
   const save = () =>
     writeFile(path.join(root, "execution-receipt.json"), JSON.stringify(receipt, null, 2));
   try {
+    logStage("drive-history-loading");
     const { inputs, evidence } = await loadDriveHistory(path.join(root, "baseline"), async (r) => {
       validations.push(r);
       await writeFile(
@@ -51,6 +53,7 @@ export async function runDriveHistoryScreening(directory: string, publishDashboa
       );
     });
     receipt["inputEvidence"] = evidence;
+    logStage("drive-history-loaded", { sources: inputs.length });
     let prepared: { mode?: string } | undefined;
     try {
       prepared = JSON.parse(await readFile(path.join(root, "prepared/input.json"), "utf8"));
@@ -76,6 +79,10 @@ export async function runDriveHistoryScreening(directory: string, publishDashboa
       receipt["dashboardPublished"] = result.dashboardPublished === true;
       receipt["phase"] = result.phase;
       receipt["status"] = publishDashboard ? "COMPLETED_PUBLISHED" : "COMPLETED_CALCULATION_ONLY";
+      logStage("drive-screening-completed", {
+        dashboardPublished: receipt["dashboardPublished"] === true,
+        phase: receipt["phase"],
+      });
       if (publishDashboard && result.dashboardPublished === true) {
         boundary.restore();
         receipt["status"] = "COMPLETED_PUBLISHED_CHARTS_PENDING";
@@ -83,11 +90,19 @@ export async function runDriveHistoryScreening(directory: string, publishDashboa
         receipt["fullChartsPrepared"] = false;
         await save();
         try {
+          logStage("drive-charts-preparing");
           await prepareDriveCharts(path.join(root, "prepared"));
           receipt["recentChartsPrepared"] = true;
           receipt["fullChartsPrepared"] = true;
           receipt["status"] = "COMPLETED_PUBLISHED";
+          logStage("drive-charts-prepared");
         } catch (chartError) {
+          logStage("drive-charts-failed", {
+            error: (chartError instanceof Error ? chartError.message : String(chartError)).slice(
+              0,
+              500,
+            ),
+          });
           process.stderr.write(
             `Chart preparation incomplete: ${chartError instanceof Error ? chartError.message : String(chartError)}\n`,
           );
@@ -109,12 +124,17 @@ export async function runDriveHistoryScreening(directory: string, publishDashboa
   } catch (e) {
     receipt["status"] = "FAILED";
     receipt["failureClass"] = e instanceof Error ? e.name : "Unknown";
+    logStage("drive-screening-failed", {
+      failureClass: receipt["failureClass"],
+      error: (e instanceof Error ? e.message : String(e)).slice(0, 500),
+    });
     throw e;
   } finally {
     receipt["elapsedMs"] = Date.now() - started;
     receipt["peakRssBytes"] = process.resourceUsage().maxRSS * 1024;
     boundary.restore();
     await save();
+    logStage("drive-history-finished", { status: receipt["status"] });
   }
   return receipt;
 }
