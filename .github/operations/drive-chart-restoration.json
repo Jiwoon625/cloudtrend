@@ -1,9 +1,9 @@
 {
   "version": "drive-chart-restoration-v1",
-  "requestId": "20261216-m0-full-history-v3",
+  "requestId": "20261218-m0-full-history-v3",
   "mode": "repair",
-  "inputFingerprint": "a5e2511247eed16ff90b3ba4060f222d2a480853ebff09c692d5f1db614f726c",
-  "resultDigest": "ce42da9f98160321117e27eac58716cfe80b3598009a813f675b19d68da7baff",
+  "inputFingerprint": "5c045eeefbadf0dfe17817bcb3a19506599bd3a29159a83745d3521199451199",
+  "resultDigest": "cee8fdfeafb1f573b518b0aa6eb4fcd20a7af03a2707f2118b64d406c6669b32",
   "resultFolderId": "1oO6XkkJLY2UFGd5TRB34AEy5UVH9fEuK",
   "includeStocks": true
 }
