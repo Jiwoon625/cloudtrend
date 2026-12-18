@@ -489,7 +489,8 @@ function csvCell(value: string) {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-export function sourceRowKey(row: CanonicalSourceRow) {
+/** Identity of a source row is its symbol and date; publication proofs key on nothing else. */
+export function sourceRowKey(row: Pick<CanonicalSourceRow, "symbol" | "date">) {
   return `${row.symbol}\u0000${row.date}`;
 }
 

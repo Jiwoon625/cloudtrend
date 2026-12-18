@@ -20,13 +20,14 @@ import {
   validateSourceText,
   visitDelimitedRows,
   compareSourceRows,
-  sourceRowKey,
   type CanonicalSourceRow,
 } from "../src/lib/sourceData";
 import { isIndexOnlyDatePart } from "./index-only-date-part";
 import {
   buildKrSourcePublication,
   buildKrPendingSupersessions,
+  readKrPendingBoundaryRows,
+  type KrPendingBoundaryRow,
 } from "../src/lib/krScreeningPublication.server";
 import { runScreening } from "./run-screening";
 import { publishDriveResult, maybeDriveHead } from "./publish-drive-result";
@@ -112,6 +113,29 @@ async function readPreparedGroup(directory: string) {
   )
     throw new Error("Prepared CSV part set differs from manifest");
   return { spec, manifest, publication, parts };
+}
+
+/**
+ * Boundary rows of a retained pending part that is not canonical CSV (legacy JSON or text):
+ * the rows dated at its own as-of date, the only ones a later delta has to reproduce.
+ */
+async function previousBoundaryRows(
+  prior: LoadedSourceInput,
+  asOfDate: string,
+): Promise<KrPendingBoundaryRow[]> {
+  const normalized = prior.validation.rows.length
+    ? prior.validation
+    : await validateSourceText(prior.text, "prior.csv");
+  if (!normalized.valid) throw new Error("Previous pending source normalization failed");
+  return normalized.rows
+    .filter((row) => row.date === asOfDate)
+    .map(({ symbol, date, type, marketCap, marketCapSource }) => ({
+      symbol,
+      date,
+      type,
+      marketCap,
+      marketCapSource,
+    }));
 }
 
 export interface DriveScreeningHistory {
@@ -223,6 +247,9 @@ export async function runDriveScreening(
       }
       const proofSources: DriveResultSource[] = [];
       const seen = new Set<string>();
+      // Boundary rows of each pending generation are read once: every part of this run judges
+      // the same retained sources, and a compacted part's boundary is far smaller than it.
+      const pendingBoundaries = new Map<string, KrPendingBoundaryRow[]>();
       // One run's transport parts split the same days, so a pending source can straddle the
       // boundary between two parts. Read this run's rows once and judge pending supersession
       // against all of them instead of the single part being recorded.
@@ -307,49 +334,28 @@ export async function runDriveScreening(
             // otherwise the previous Drive input history no longer matches.
             const isCurrentRun = group.spec === spec;
             const supersessionRows = isCurrentRun && runRows.length ? runRows : validation.rows;
-            const supersessionKeys = new Set(supersessionRows.map((row) => sourceRowKey(row)));
             const repairs: NonNullable<typeof krPublication.supersedesPending> = [];
             for (const prior of inputs) {
               if (!prior.sourceRecord) continue;
               const priorPublication = krSourcePublication(prior.sourceRecord);
-              if (
-                priorPublication?.phase !== "PRELIMINARY" ||
-                prior.sourceRecord.row_count > supersessionRows.length
-              )
-                continue;
-              const normalized = prior.validation.rows.length
-                ? prior.validation
-                : await validateSourceText(prior.text, "prior.csv");
-              if (!normalized.valid)
-                throw new Error("Previous pending source normalization failed");
+              if (priorPublication?.phase !== "PRELIMINARY") continue;
+              // A pending generation is retired by its own as-of date rows alone. Its older rows
+              // stay in the calculation through the ordered merge of the source itself, so a delta
+              // limited to recent sessions can still prove FINAL without resending that history.
+              let boundary = pendingBoundaries.get(prior.id);
+              if (!boundary) {
+                boundary =
+                  readKrPendingBoundaryRows(prior.text, priorPublication.asOfDate) ??
+                  (await previousBoundaryRows(prior, priorPublication.asOfDate));
+                pendingBoundaries.set(prior.id, boundary);
+              }
+              if (!boundary.length) continue;
               const proofs = buildKrPendingSupersessions(
-                [{ source: prior.sourceRecord, rows: normalized.rows }],
+                [{ source: prior.sourceRecord, rows: boundary }],
                 supersessionRows,
                 krPublication.asOfDate,
               );
-              if (proofs.length) {
-                repairs.push(...proofs);
-                continue;
-              }
-              // Every evening preview carries an index part (KOSPI/KOSDAQ prices and flows) with no
-              // capitalization row to repair on its pending date, which the audited derivation above
-              // can never admit. For a part that is index-only, this run's coverage of every one of
-              // its rows is the whole repair; anything else stays unresolved.
-              const priorDate = priorPublication.asOfDate;
-              const hasPendingTarget = normalized.rows.some(
-                (row) => row.date === priorDate && ["STOCK", "ETF"].includes(row.type),
-              );
-              const covered =
-                normalized.rows.length > 0 &&
-                normalized.rows.every((row) => supersessionKeys.has(sourceRowKey(row)));
-              if (isCurrentRun && !hasPendingTarget && covered && prior.sourceRecord.id)
-                repairs.push({
-                  sourceId: prior.sourceRecord.id,
-                  fileHash: priorPublication.sourceFileHash,
-                  dataHash: priorPublication.sourceDataHash,
-                  schemaHash: priorPublication.sourceSchemaHash,
-                  asOfDate: priorDate,
-                });
+              if (proofs.length) repairs.push(...proofs);
             }
             if (repairs.length) krPublication.supersedesPending = repairs;
           }
