@@ -276,12 +276,14 @@ test("a compacted pending part is retired by its boundary even when the delta om
   const { buildKrSourcePublication } = await import("../src/lib/krScreeningPublication.server");
   // The pending generation spans 2026-09-30~2026-10-06; the morning delta carries only the
   // latest session, exactly as the 120-session collector delta does against a compacted source.
+  // The omitted history row is already resolved (exact official capitalization); only the
+  // boundary date was still pending when the generation was published.
   const priorText =
-    "symbol,name,market,type,date,close,volume,marketCapSource\n" +
-    "KOSPI,Index,INDEX,INDEX,2026-09-30,2480,0,\n" +
-    "KOSPI,Index,INDEX,INDEX,2026-10-06,2500,0,\n" +
-    "TEST,Synthetic,KOSPI,STOCK,2026-09-30,99,900,KRX_PENDING_PUBLICATION\n" +
-    "TEST,Synthetic,KOSPI,STOCK,2026-10-06,100,1000,KRX_PENDING_PUBLICATION\n";
+    "symbol,name,market,type,date,close,volume,marketCapSource,marketCap\n" +
+    "KOSPI,Index,INDEX,INDEX,2026-09-30,2480,0,,\n" +
+    "KOSPI,Index,INDEX,INDEX,2026-10-06,2500,0,,\n" +
+    "TEST,Synthetic,KOSPI,STOCK,2026-09-30,99,900,KRX_STOCK,90000000000\n" +
+    "TEST,Synthetic,KOSPI,STOCK,2026-10-06,100,1000,KRX_PENDING_PUBLICATION,\n";
   const validation = await validateSourceText(priorText, "prior.csv");
   const raw = preliminarySource().source.validation_result.krPublication;
   const prior = recordFor({
@@ -345,6 +347,81 @@ test("a compacted pending part is retired by its boundary even when the delta om
     },
   ]);
   // The omitted history row is still part of the calculation through the pending source itself.
+  expect(inputs).toHaveLength(2);
+  expect(inputs[0].text).toContain("2026-09-30");
+});
+
+test("a compacted pending part with unresolved historical pending rows is not retired by its boundary", async () => {
+  const { validateSourceText, compareSourceRows } = await import("../src/lib/sourceData");
+  const { recordFor } = await import("../scripts/source-registry-store");
+  const { buildKrSourcePublication } = await import("../src/lib/krScreeningPublication.server");
+  // The pending generation spans 2026-09-30~2026-10-06; the morning delta carries only the
+  // latest session, exactly as the 120-session collector delta does against a compacted source.
+  // The omitted history row still carries a pending marker, unlike the resolved-history
+  // case above; the delta repairs only the boundary date.
+  const priorText =
+    "symbol,name,market,type,date,close,volume,marketCapSource,marketCap\n" +
+    "KOSPI,Index,INDEX,INDEX,2026-09-30,2480,0,,\n" +
+    "KOSPI,Index,INDEX,INDEX,2026-10-06,2500,0,,\n" +
+    "TEST,Synthetic,KOSPI,STOCK,2026-09-30,99,900,KRX_PENDING_PUBLICATION,\n" +
+    "TEST,Synthetic,KOSPI,STOCK,2026-10-06,100,1000,KRX_PENDING_PUBLICATION,\n";
+  const validation = await validateSourceText(priorText, "prior.csv");
+  const raw = preliminarySource().source.validation_result.krPublication;
+  const prior = recordFor({
+    id: "prior-compacted-pending-history",
+    userId: process.env["SUPABASE_USER_ID"]!,
+    sourceType: "screening",
+    origin: "github_action",
+    storagePath: "prior.csv",
+    validation,
+    overlap: compareSourceRows([], []),
+  });
+  prior.validation_result = {
+    ...prior.validation_result,
+    krPublication: buildKrSourcePublication(raw, prior),
+  };
+  mocks.load.mockResolvedValue([
+    {
+      id: prior.id,
+      fileHash: prior.file_hash,
+      dataHash: prior.data_hash,
+      schemaHash: prior.schema_hash,
+      text: validation.canonicalCsv,
+      validation: { ...validation, rows: [] },
+      sourceRecord: prior,
+    },
+  ]);
+  const csv =
+    "symbol,name,market,type,date,close,volume,marketCapSource,marketCap\n" +
+    "KOSPI,Index,INDEX,INDEX,2026-10-06,2500,0,,\n" +
+    "TEST,Synthetic,KOSPI,STOCK,2026-10-06,100,1000,KRX_STOCK,100000000000\n";
+  const manifest = JSON.parse(
+    await readFile(path.join(directory, "collector-manifest.json"), "utf8"),
+  );
+  manifest.latestKrxPublicationPending = false;
+  manifest.krxPublicationEvidence.phase = "FINAL";
+  for (const market of Object.values(manifest.krxPublicationEvidence.markets) as Array<
+    Record<string, unknown>
+  >)
+    Object.assign(market, {
+      status: "PUBLISHED",
+      lastPublishedDate: "2026-10-06",
+      usableRows: 1,
+      rawRows: 1,
+    });
+  manifest.csv = [{ file: "input.csv", sha256: sha(csv), bytes: Buffer.byteLength(csv) }];
+  const manifestText = JSON.stringify(manifest);
+  spec.manifestSha256 = sha(manifestText);
+  spec.parts = [{ path: "input.csv", sha256: sha(csv) }];
+  await writeFile(path.join(directory, "input.json"), JSON.stringify(spec));
+  await writeFile(path.join(directory, "collector-manifest.json"), manifestText);
+  await writeFile(path.join(directory, "input.csv"), csv);
+  await runDriveScreening(directory);
+  const inputs = mocks.run.mock.calls[0]![1];
+  // Boundary coverage alone does not retire the source: the 2026-09-30 row still
+  // carries a pending marker and the delta does not repair it, so no proof is derived
+  // and the generation stays pending.
+  expect(inputs[1].sourceRecord.validation_result.krPublication.supersedesPending).toBeUndefined();
   expect(inputs).toHaveLength(2);
   expect(inputs[0].text).toContain("2026-09-30");
 });

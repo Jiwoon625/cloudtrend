@@ -117,11 +117,19 @@ export async function verifyKrScreeningPublication(
 }
 
 /**
- * A pending generation is proven by its boundary alone: the rows dated at its own as-of date.
- * Those are the only rows that were unverified when it was published (KRX capitalization was
- * not out yet); every older row keeps flowing into the ordered input merge from that source
- * itself, and a later source only enriches the same symbol·date key instead of dropping it.
+ * A pending generation is proven by its boundary: the rows dated at its own as-of date.
+ * Those are the rows that were unverified when it was published (KRX capitalization was
+ * not out yet); every older resolved row keeps flowing into the ordered input merge from
+ * that source itself, and a later source only enriches the same symbol·date key instead
+ * of dropping it. An older row still carrying a pending marker is not resolved history,
+ * though: retiring the whole source on boundary coverage alone would exclude its text
+ * from the pending-marker check while that row stays in the calculation unverified, so
+ * such a row must be repaired by the incoming source or the proof is refused.
  */
+const PENDING_MARKER = /PENDING_PUBLICATION|KRX_PENDING|KRX_PUBLICATION_PENDING/i;
+export function isKrPendingMarkerRow(row: KrPendingBoundaryRow): boolean {
+  return PENDING_MARKER.test(row.marketCapSource ?? "");
+}
 export interface KrPendingBoundaryRow {
   symbol: string;
   date: string;
@@ -139,10 +147,12 @@ const BOUNDARY_ALIASES: Record<(typeof BOUNDARY_COLUMNS)[number], readonly strin
   marketCapSource: ["marketCapSource"],
 };
 /**
- * Reads only the boundary rows of an already-published generation. A compacted pending part
- * can hold more than a hundred thousand rows while its boundary is a single session, so a
- * streaming scan keeps this proof bounded. Returns null when the text is not a delimited
- * source that carries the needed columns, so the caller can fail closed another way.
+ * Reads the boundary rows of an already-published generation, plus any older row still
+ * carrying a pending marker. A compacted pending part can hold more than a hundred
+ * thousand rows while its boundary is a single session, so a streaming scan keeps this
+ * proof bounded; resolved history is not collected. Returns null when the text is not a
+ * delimited source that carries the needed columns, so the caller can fail closed
+ * another way.
  */
 export function readKrPendingBoundaryRows(
   text: string,
@@ -167,14 +177,16 @@ export function readKrPendingBoundaryRows(
       }
       if (!columns) return;
       const date = cells[columns["date"]!] ?? "";
-      if (date !== asOfDate) return;
-      rows.push({
+      const row: KrPendingBoundaryRow = {
         symbol: cells[columns["symbol"]!] ?? "",
         date,
         type: cells[columns["type"]!] ?? "",
         marketCap: cells[columns["marketCap"]!] ?? "",
         marketCapSource: cells[columns["marketCapSource"]!] ?? "",
-      });
+      };
+      // Boundary rows always; older rows only while they still carry a pending marker,
+      // so unresolved history cannot hide behind a boundary-only proof.
+      if (date === asOfDate || (date < asOfDate && isKrPendingMarkerRow(row))) rows.push(row);
     });
   } catch {
     return null;
@@ -215,7 +227,24 @@ export function buildKrPendingSupersessions(
         next["marketCapSource"] === (row.type === "ETF" ? "KRX_ETF" : "KRX_STOCK")
       );
     });
-    if (!covered || !repaired) return [];
+    // Historical rows omitted from the delta stay in the merge from this source itself,
+    // so any of them still carrying a pending marker would remain unverified while the
+    // superseded source's text leaves the pending-marker check. Refuse the proof unless
+    // the incoming source repairs each such row: present, marker cleared, and for
+    // stock/ETF rows exact official capitalization, same as the boundary repair.
+    const historicalPending = rows.filter(
+      (row) => row.date < prior.asOfDate && isKrPendingMarkerRow(row),
+    );
+    const historicalRepaired = historicalPending.every((row) => {
+      const next = incomingRows.get(sourceRowKey(row));
+      if (!next || isKrPendingMarkerRow(next)) return false;
+      if (!["STOCK", "ETF"].includes(row.type)) return true;
+      return (
+        Number(next.marketCap) > 0 &&
+        next["marketCapSource"] === (row.type === "ETF" ? "KRX_ETF" : "KRX_STOCK")
+      );
+    });
+    if (!covered || !repaired || !historicalRepaired) return [];
     return [
       {
         sourceId: source.id,

@@ -46,12 +46,12 @@
       "src/lib/engine/verifiedKrIndexMembership.ts": "sha256:db197a0db126e17d102c3c0faab69f5a5a2adef74b4a4821d5d15b7d012a3424",
       "src/lib/engine/vfConfig.ts": "sha256:d5b6fa115ff765785ead12764a29f10df2da80833de63f68af48f97d76e77573",
       "src/lib/integratedAllocationRuntimeAdmission.ts": "sha256:190f2483aa6829097fdccce8b71b242a302810f51d268a19c20b01164c6a8170",
-      "src/lib/integratedAllocationRuntimeAdmissions.json": "sha256:2bf232e32eb0bf1b15456d85e58062fb6f1cb25d72c33f084363765a3300daf4",
+      "src/lib/integratedAllocationRuntimeAdmissions.json": "sha256:ac4dc5068b0736ddeb230339322226c58d602024a21deb452a5dfd757d624a97",
       "src/lib/kospiShadowEquivalence.ts": "sha256:2789f238279fbbb1cbf39296201dc1d24b1233c2dc784961d56d3ba945f62a42",
       "src/lib/kospiShadowSeries.ts": "sha256:6b086d777d8ca77ac07c71d8e765ac31ff9f92c3769828637a4ca5946c0b000e",
       "src/lib/kospiShadowStore.ts": "sha256:48a47b264e9d420573f71d09a094742d3b130f67bb04c987ec2b9188cc7b18f1",
       "src/lib/krEtfLifecycle.ts": "sha256:f655b9b24c51e583c34a0ebdfa37367177528ff315251e9df3815224c5704bb4",
-      "src/lib/krScreeningPublication.server.ts": "sha256:a01728a52d9cc31ef5fa39f01ac0f43b1a1db09fccbd6e8a6d80473bf00a9076",
+      "src/lib/krScreeningPublication.server.ts": "sha256:d9bf59f5e3d1d55964f34311e6761aa5c82f37d4bd2ed1e5dc854af8e665f302",
       "src/lib/krScreeningPublication.ts": "sha256:30cb544a583bc1a0307b0269bc40069e754ce18e86a838e88309be1a2622017a",
       "src/lib/krShadowAdmission.ts": "sha256:ceea0b4a835f78a0be48a36fb37383335984116684ef2a060deb3c305cad0326",
       "src/lib/ledger/date.ts": "sha256:81b0ae4d40041a75f9fe940914a4aa7bd3db71ce8b152e73b152a5642014a9e0",
@@ -113,12 +113,12 @@
       "src/lib/engine/verifiedKrIndexMembership.ts": "sha256:64494a205a21b81321eae809aa27908fcf046e10c418ea45fa711d76eb204556",
       "src/lib/engine/vfConfig.ts": "sha256:223a3c3f8ce733c8dade8496b1aff5af2b4894f110232ea05c03a9376c8c48b1",
       "src/lib/integratedAllocationRuntimeAdmission.ts": "sha256:0d1c3c9696a969a06f31fb277de8c280afc2fb473d1c4ba4d9d2521cfe2f213d",
-      "src/lib/integratedAllocationRuntimeAdmissions.json": "sha256:6adc015c6c3d7012b044a8db010da53bda6262af2f308b3044e7e86c43fcb743",
+      "src/lib/integratedAllocationRuntimeAdmissions.json": "sha256:0779d69f8bbecccd7064b50a4cc4fc1aa6f0712841caf7065ed75d3ef132f8d1",
       "src/lib/kospiShadowEquivalence.ts": "sha256:a9e5ee98fa2897663638920cda44733800957f7acffe275ce665501a8407b3c0",
       "src/lib/kospiShadowSeries.ts": "sha256:c401249c9c16ea688ac21651a88fe0f5b9ae72e5b03858d93ec63401e810bf67",
       "src/lib/kospiShadowStore.ts": "sha256:45bc1d1df7ce78393c7fe29449ffdd9c77ab0e9214d864677eb8b4738c0c4550",
       "src/lib/krEtfLifecycle.ts": "sha256:d2863878210e320986443fd0b7c4b7db3f760de6ca5d5c5a8477e01f02561bc1",
-      "src/lib/krScreeningPublication.server.ts": "sha256:add9b5562f144857b1a9261fd0c992e2fd486412008fb3f33ba1a2b347125ddf",
+      "src/lib/krScreeningPublication.server.ts": "sha256:7e6bf4388a37c4e1c67108586b12e56bb825e31c53e400b651cc7c9d566309ad",
       "src/lib/krScreeningPublication.ts": "sha256:231e42dad08ce6e2de23832a855a3d0a90326363cd885ff32a54084490390370",
       "src/lib/krShadowAdmission.ts": "sha256:5185d7de56982e867149b6e78fcc9db965950d05647cc586fdcd2864287db217",
       "src/lib/ledger/date.ts": "sha256:3c5a224211c92c1b364f965c7b012671f5d6868458774fdf109468d3d84b115d",
@@ -132,5 +132,5 @@
       "src/lib/usCandidatePriority.ts": "sha256:9a58e7d7999f00a2051d72321cad62d06af671ce069d5d110a5899abe3bbc3eb"
     }
   },
-  "codeHash": "sha256:574623b0c1ee24bae3b2c29fb6be4653236bb87e3a621333f058a9f711bd1d4e"
+  "codeHash": "sha256:bd68c7f7f0a61d4b810b4378ebf17d9cc9e87758bac3c0da55aab21d37a1a666"
 }

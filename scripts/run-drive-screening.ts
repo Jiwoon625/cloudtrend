@@ -26,6 +26,7 @@ import { isIndexOnlyDatePart } from "./index-only-date-part";
 import {
   buildKrSourcePublication,
   buildKrPendingSupersessions,
+  isKrPendingMarkerRow,
   readKrPendingBoundaryRows,
   type KrPendingBoundaryRow,
 } from "../src/lib/krScreeningPublication.server";
@@ -117,7 +118,9 @@ async function readPreparedGroup(directory: string) {
 
 /**
  * Boundary rows of a retained pending part that is not canonical CSV (legacy JSON or text):
- * the rows dated at its own as-of date, the only ones a later delta has to reproduce.
+ * the rows dated at its own as-of date, plus any older row still carrying a pending
+ * marker, matching readKrPendingBoundaryRows so unresolved history cannot hide behind
+ * a boundary-only proof on this path either.
  */
 async function previousBoundaryRows(
   prior: LoadedSourceInput,
@@ -128,7 +131,7 @@ async function previousBoundaryRows(
     : await validateSourceText(prior.text, "prior.csv");
   if (!normalized.valid) throw new Error("Previous pending source normalization failed");
   return normalized.rows
-    .filter((row) => row.date === asOfDate)
+    .filter((row) => row.date === asOfDate || (row.date < asOfDate && isKrPendingMarkerRow(row)))
     .map(({ symbol, date, type, marketCap, marketCapSource }) => ({
       symbol,
       date,
@@ -339,9 +342,10 @@ export async function runDriveScreening(
               if (!prior.sourceRecord) continue;
               const priorPublication = krSourcePublication(prior.sourceRecord);
               if (priorPublication?.phase !== "PRELIMINARY") continue;
-              // A pending generation is retired by its own as-of date rows alone. Its older rows
-              // stay in the calculation through the ordered merge of the source itself, so a delta
-              // limited to recent sessions can still prove FINAL without resending that history.
+              // A pending generation is retired by its own as-of date rows. Its older resolved
+              // rows stay in the calculation through the ordered merge of the source itself, so
+              // a delta limited to recent sessions can still prove FINAL without resending that
+              // history; an older row still carrying a pending marker must be repaired instead.
               let boundary = pendingBoundaries.get(prior.id);
               if (!boundary) {
                 boundary =

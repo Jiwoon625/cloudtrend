@@ -297,6 +297,43 @@ describe("source-bound KR preliminary publication", () => {
         finalDate,
       ),
     ).toEqual([]);
+    // A historical row still carrying a pending marker is not resolved history: boundary
+    // coverage alone must not retire the source while that row stays unverified in the
+    // merge. Repairing it with exact official capitalization admits the proof again.
+    const pendingHistory = {
+      ...history,
+      marketCap: "",
+      marketCapSource: "KRX_PENDING_PUBLICATION",
+    } as unknown as CanonicalSourceRow;
+    expect(
+      buildKrPendingSupersessions(
+        [{ source, rows: [pendingHistory, pendingDate] }],
+        [official, latest],
+        finalDate,
+      ),
+    ).toEqual([]);
+    expect(
+      buildKrPendingSupersessions(
+        [{ source, rows: [pendingHistory, pendingDate] }],
+        [history, official, latest],
+        finalDate,
+      ),
+    ).toHaveLength(1);
+    // Resending the historical row still pending, or with an estimate, is not a repair.
+    expect(
+      buildKrPendingSupersessions(
+        [{ source, rows: [pendingHistory, pendingDate] }],
+        [pendingHistory, official, latest],
+        finalDate,
+      ),
+    ).toEqual([]);
+    expect(
+      buildKrPendingSupersessions(
+        [{ source, rows: [pendingHistory, pendingDate] }],
+        [{ ...history, marketCapSource: "ESTIMATED" }, official, latest],
+        finalDate,
+      ),
+    ).toEqual([]);
     // An index-only generation carries no capitalization to repair; its boundary coverage is
     // the whole proof, and a missing index row still fails closed.
     const index = {
@@ -334,6 +371,29 @@ describe("source-bound KR preliminary publication", () => {
     // Raw collector parts name the type column securityType; both names bind the same proof.
     const raw = text.replace("market,type,date", "market,securityType,date");
     expect(readKrPendingBoundaryRows(raw, "2026-10-06")).toHaveLength(2);
+    // Resolved history stays uncollected, but an older row still carrying a pending
+    // marker is read alongside the boundary so the proof can refuse to retire it.
+    const pendingHistory = text.replace(
+      "TEST,Synthetic,KOSPI,STOCK,2026-09-30,90,KRX_STOCK",
+      "TEST,Synthetic,KOSPI,STOCK,2026-09-30,,KRX_PENDING_PUBLICATION",
+    );
+    expect(readKrPendingBoundaryRows(pendingHistory, "2026-10-06")).toEqual([
+      {
+        symbol: "TEST",
+        date: "2026-10-06",
+        type: "STOCK",
+        marketCap: "100",
+        marketCapSource: "KRX_STOCK",
+      },
+      {
+        symbol: "TEST",
+        date: "2026-09-30",
+        type: "STOCK",
+        marketCap: "",
+        marketCapSource: "KRX_PENDING_PUBLICATION",
+      },
+      { symbol: "KOSPI", date: "2026-10-06", type: "INDEX", marketCap: "", marketCapSource: "" },
+    ]);
     // Without the columns the proof needs, the caller must fall back instead of trusting a guess.
     expect(
       readKrPendingBoundaryRows("symbol,date,close\nTEST,2026-10-06,100\n", "2026-10-06"),
