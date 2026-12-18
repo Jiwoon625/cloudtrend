@@ -135,6 +135,105 @@ class OfficialClient:
         if rows:official_atomic_json(cache,rows)
         return rows
 
+# 공공데이터포털(금융위원회) 시세정보 V3 — KRX Open API(2027-01-29 종료) 이관용 어댑터.
+# 정규화 스키마·source 라벨은 KRX 경로와 같게 유지해 상위 수집기·엔진 계약을 바꾸지 않는다.
+DATA_GO_KR_BASE_URL = 'https://apis.data.go.kr/1160100/'
+DATA_GO_KR_SERVICES = {'KOSPI':'GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3',
+                       'KOSDAQ':'GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3',
+                       'ETF':'GetSecuritiesProductInfoService_V3/getETFPriceInfo_V3'}
+DATA_GO_KR_NUMBERS = {'mkp':'open','hipr':'high','lopr':'low','clpr':'close',
+                      'trqu':'volume','trPrc':'tradingValue','mrktTotAmt':'marketCap','lstgStCnt':'listedShares'}
+DATA_GO_KR_ETF_NUMBERS = {'nav':'etfNav','mrktTotAmt':'etfMarketCap','nPptTotAmt':'etfNetAssetTotalAmount',
+                          'stLstgCnt':'etfListedUnits','bssIdxClpr':'etfUnderlyingIndexClose'}
+DATA_GO_KR_PAGE_ROWS = 1000
+
+def datagokr_normalize(rows, market, day):
+    result=[];seen=set()
+    for r in rows:
+        if not isinstance(r,dict): raise OfficialAPIError('행 형식 오류')
+        rawday=str(r.get('basDt','')).replace('-','')
+        if rawday!=day: raise OfficialAPIError('요청일과 응답일 불일치')
+        # 주식시세정보 한 응답에 KOSPI·KOSDAQ·KONEX가 함께 오므로 시장 구분을 다시 확인한다.
+        if market!='ETF' and str(r.get('mrktCtg','')).strip()!=market: raise OfficialAPIError('시장 구분 불일치')
+        symbol=str(r.get('srtnCd','')).strip().upper()
+        if symbol.isdigit():symbol=symbol.zfill(6)
+        if not re.fullmatch('[0-9A-Z]{6}',symbol):raise OfficialAPIError('6자리 종목코드 형식 불일치')
+        if symbol in seen:raise OfficialAPIError('종목·날짜 중복 응답')
+        seen.add(symbol)
+        required={'clpr','mkp','hipr','lopr','trqu','trPrc','mrktTotAmt'} | ({'lstgStCnt'} if market!='ETF' else set(DATA_GO_KR_ETF_NUMBERS))
+        if not required.issubset(r):raise OfficialAPIError('공공데이터포털 필수 응답 열 누락')
+        row={'symbol':symbol,'date':datetime.strptime(day,'%Y%m%d').strftime('%Y-%m-%d'),
+             'name':r.get('itmsNm',''),'market':market,'securityType':'ETF' if market=='ETF' else 'STOCK'}
+        numbers=dict(DATA_GO_KR_NUMBERS)
+        if market=='ETF': numbers.pop('lstgStCnt');numbers['stLstgCnt']='listedShares'
+        row.update({target:official_numeric(r.get(src)) for src,target in numbers.items()})
+        for col in ['marketCap','listedShares']:
+            if row[col]==0:row[col]=None
+        row['krxMarketCap']=row['marketCap'];row['krxListedShares']=row['listedShares']
+        row['marketCapSource']='KRX_ETF' if market=='ETF' else 'KRX_STOCK'
+        row['priceSource']='DATA_GO_KR_UNADJUSTED'
+        if market=='ETF':
+            row.update({target:official_numeric(r.get(src)) for src,target in DATA_GO_KR_ETF_NUMBERS.items()})
+            for target in DATA_GO_KR_ETF_NUMBERS.values():
+                if row[target]==0:row[target]=None
+            row['etfUnderlyingIndexName']=r.get('bssIdxIdxNm') or None
+        result.append(row)
+    return pd.DataFrame(result)
+
+class DataGoKrClient:
+    """공공데이터포털 시세 V3 클라이언트. KRX OfficialClient와 같은 fetch(market, day) 계약.
+
+    주식(주식시세정보 V3)은 한 서비스에서 mrktCls(KOSPI/KOSDAQ/KONEX)로 시장을 구분하고,
+    ETF(증권상품시세정보 V3)에는 시장 구분 필드가 없다. 응답 원천 행을 그대로 반환한다.
+    """
+    def __init__(self,key,root,budget=10000,refresh=False):
+        if not key:raise OfficialAPIError('공공데이터포털 DATA_GO_KR_SERVICE_KEY가 필요합니다.')
+        self.key=key;self.root=Path(root);self.budget=int(budget);self.refresh=refresh
+        if not 1<=self.budget<=10000:raise ValueError('요청 예산은 1~10000입니다.')
+        self.session=requests.Session();self.last=0
+    def _request(self,url,params):
+        time.sleep(max(0,.4-(time.monotonic()-self.last)))
+        today=datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%d')
+        counter=self.root/'usage_datagokr'/(today+'.json')
+        used=json.loads(counter.read_text()).get('attempts',0) if counter.exists() else 0
+        if used>=self.budget:raise OfficialAPIError('로컬 일일 요청 예산 도달. 캐시는 보존됩니다.')
+        official_atomic_json(counter,{'attempts':used+1});self.last=time.monotonic()
+        try:
+            resp=self.session.get(url,params=params,timeout=(10,45),allow_redirects=False)
+        except requests.RequestException:raise OfficialAPIError('네트워크 오류. 자동 재시도하지 않습니다.') from None
+        if resp.status_code!=200:raise OfficialAPIError(f'공공데이터포털 API HTTP {resp.status_code}: 인증키·서비스 승인·한도를 확인하세요.')
+        try:body=resp.json()
+        except ValueError:raise OfficialAPIError('공공데이터포털 비JSON 응답. 자동 재시도하지 않습니다.') from None
+        response=body.get('response') if isinstance(body,dict) else None
+        header=response.get('header',{}) if isinstance(response,dict) else {}
+        if str(header.get('resultCode'))!='00':
+            raise OfficialAPIError(f"공공데이터포털 오류 {header.get('resultCode')}: {header.get('resultMsg')}")
+        inner=response.get('body',{}) if isinstance(response,dict) else {}
+        items=inner.get('items')
+        if isinstance(items,dict):items=items.get('item',[])
+        if isinstance(items,dict):items=[items]
+        return int(inner.get('totalCount') or 0), items if isinstance(items,list) else []
+    def fetch(self,market,day):
+        if market not in DATA_GO_KR_SERVICES:raise ValueError('지원하지 않는 시장')
+        cache=self.root/'cache_datagokr'/market/(day+'.json')
+        if cache.exists() and not self.refresh:
+            rows=json.loads(cache.read_text(encoding='utf-8'));datagokr_normalize(rows,market,day);return rows
+        url=DATA_GO_KR_BASE_URL+DATA_GO_KR_SERVICES[market]
+        rows=[];expected=None;page=1
+        while True:
+            params={'serviceKey':self.key,'resultType':'json','numOfRows':DATA_GO_KR_PAGE_ROWS,'pageNo':page,'basDt':day}
+            if market!='ETF':params['mrktCls']=market
+            total,items=self._request(url,params)
+            if expected is None:expected=total
+            rows.extend(items)
+            if not items or len(rows)>=expected or page>=100:break
+            page+=1
+        if len(rows)!=expected:raise OfficialAPIError('공공데이터포털 응답 건수 불일치')
+        datagokr_normalize(rows,market,day)
+        # Empty days may be holidays or not yet published; never cache as success.
+        if rows:official_atomic_json(cache,rows)
+        return rows
+
 # Official API adapter: shared daily requests, exact date joins, bounded disk index.
 import sqlite3
 import tempfile
@@ -148,11 +247,23 @@ _OFFICIAL_QA = []
 class KRXSchemaError(ValueError): pass
 class KRXServiceUnavailable(RuntimeError): pass
 
+def official_provider():
+    value = str(os.environ.get('OFFICIAL_PRICE_PROVIDER', 'KRX_OPENAPI')).strip().upper()
+    if value in ('', 'KRX', 'KRX_OPENAPI'): return 'KRX_OPENAPI'
+    if value in ('DATA_GO_KR', 'DATAGOKR'): return 'DATA_GO_KR'
+    raise OfficialAPIError(f'알 수 없는 OFFICIAL_PRICE_PROVIDER 값입니다: {value}')
+
+def official_normalize_response(rows, market, day):
+    return datagokr_normalize(rows, market, day) if official_provider() == 'DATA_GO_KR' else official_normalize(rows, market, day)
+
 def official_client():
     global _OFFICIAL_CLIENT
     if _OFFICIAL_CLIENT is None:
         root = Path(os.environ.get('CLOUDTREND_STATE_ROOT', '/content/drive/MyDrive/CloudTrend/toss_krx_integrated')) / 'official_api_v1'
-        _OFFICIAL_CLIENT = OfficialClient(os.environ.get('KRX_OPENAPI_KEY'), root, budget=9000, refresh=globals().get('REFRESH_CACHE', False))
+        if official_provider() == 'DATA_GO_KR':
+            _OFFICIAL_CLIENT = DataGoKrClient(os.environ.get('DATA_GO_KR_SERVICE_KEY'), root, budget=10000, refresh=globals().get('REFRESH_CACHE', False))
+        else:
+            _OFFICIAL_CLIENT = OfficialClient(os.environ.get('KRX_OPENAPI_KEY'), root, budget=9000, refresh=globals().get('REFRESH_CACHE', False))
     return _OFFICIAL_CLIENT
 
 def official_db():
@@ -177,7 +288,7 @@ def official_day(market, day, ensure_only=False):
         if key not in _OFFICIAL_LOADED:
             try:
                 raw = official_client().fetch(market, day)
-                frame = official_normalize(raw, market, day)
+                frame = official_normalize_response(raw, market, day)
             except OfficialAPIError as exc:
                 _OFFICIAL_FAILURE = str(exc)
                 raise KRXServiceUnavailable(_OFFICIAL_FAILURE) from None
@@ -238,7 +349,7 @@ def apply_screening_krx_foreign_batch(frame):
     return frame.copy()
 
 def diagnose_krx_connection():
-    result={'provider':'KRX_OPENAPI','ok':False,'markets':{}}
+    result={'provider':official_provider(),'ok':False,'markets':{}}
     for market in (['KOSPI','KOSDAQ'] if UNIVERSE_MODE=='STOCK_ONLY' else ['ETF'] if UNIVERSE_MODE=='ETF_ONLY' else ['KOSPI','KOSDAQ','ETF']):
         for day in pd.date_range(end=COLLECTION_CUTOFF_DATE,periods=10)[::-1]:
             if day.weekday()>=5:continue

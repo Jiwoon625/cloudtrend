@@ -134,7 +134,7 @@ def publication_evidence(p, sessions, checked_at):
         else:
             require(len(p.official_day(market,previous))>0,'KRX publication gap is not a verified one-session delay')
             last=previous;status='PENDING_PUBLICATION';pending=True
-        markets[market]={'provider':'KRX_OPENAPI','targetDate':latest,'lastPublishedDate':last,'status':status,
+        markets[market]={'provider':p.official_provider(),'targetDate':latest,'lastPublishedDate':last,'status':status,
                         'rawRows':qa['rawRows'],'usableRows':qa['usableRows'],'responseStatus':qa['status'],
                         'referenceOnlyPrices':qa['status']=='reference_only_no_prices'}
     return {'version':'krx-publication-readiness-v1','phase':'PRELIMINARY' if pending else 'FINAL',

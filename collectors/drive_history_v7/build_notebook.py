@@ -63,6 +63,10 @@ if DO_COLLECT:
     assert DATA_DATE, 'DATA_DATE에 실제 완료 거래일을 입력하세요.'
     for key in ['TOSS_CLIENT_ID','TOSS_CLIENT_SECRET','KRX_OPENAPI_KEY']:
         if not os.environ.get(key): os.environ[key] = userdata.get(key)
+    if not os.environ.get('DATA_GO_KR_SERVICE_KEY') and userdata.get('DATA_GO_KR_SERVICE_KEY'):
+        os.environ['DATA_GO_KR_SERVICE_KEY'] = userdata.get('DATA_GO_KR_SERVICE_KEY')
+    # 공식 시세를 공공데이터포털(금융위원회) V3로 받으려면 OFFICIAL_PRICE_PROVIDER='DATA_GO_KR'.
+    # 기본값은 기존 KRX_OPENAPI이며, 병행 대조 전까지 바꾸지 않습니다.
     import requests
     print('Toss 허용 IP 확인:',requests.get('https://api.ipify.org',timeout=15).text.strip())
     from collector import collect
