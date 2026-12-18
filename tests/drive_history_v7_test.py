@@ -1,4 +1,4 @@
-import hashlib, importlib.util, io, json, os, sys, tempfile, unittest, urllib.error, zipfile
+import hashlib, importlib.util, io, json, os, re, sys, tempfile, unittest, urllib.error, zipfile
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
@@ -80,6 +80,16 @@ class Contracts(unittest.TestCase):
         sessions=['2026-11-02','2026-11-03','2026-11-04','2026-11-05','2026-11-06']
         p=incremental_plan({'000001':{'2026-11-02','2026-11-05'}},['000001'],sessions,overlap=1)[0]
         self.assertEqual(p['missingSessions'],['2026-11-03','2026-11-04','2026-11-06']);self.assertEqual(p['start'],'2026-11-03')
+    def test_excluded_symbols_mirror_lifecycle_registry_and_notebook(self):
+        excluded=json.loads((ROOT/'collectors'/'drive_history_v7'/'kr_excluded_symbols.json').read_text())
+        registry=(ROOT/'src'/'lib'/'krEtfLifecycle.ts').read_text()
+        lifecycle=sorted(re.findall(r'symbol: "([0-9A-Z]{6})"',registry))
+        self.assertEqual(excluded,lifecycle)
+        notebook=json.loads((ROOT/'collectors'/'drive_history_v7'/'CloudTrend_Drive_History_Collector_v7.ipynb').read_text())
+        code='\n'.join(''.join(c['source']) for c in notebook['cells'] if c['cell_type']=='code')
+        self.assertIn(f'EXCLUDED_SYMBOLS = {excluded!r}',code)
+        builder=(ROOT/'collectors'/'drive_history_v7'/'build_notebook.py').read_text()
+        self.assertIn('kr_excluded_symbols.json',builder)
     def test_new_unreviewed_symbol_is_not_automatically_included(self):
         with self.assertRaisesRegex(ValueError,'bootstrap'):incremental_plan({},['000001'],['2026-11-06'])
     def test_run_lock_and_release_on_interruption(self):
