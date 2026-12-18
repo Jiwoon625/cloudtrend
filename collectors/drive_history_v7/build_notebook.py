@@ -1,9 +1,13 @@
 """Build a standalone notebook from reviewed repository code, not from a run ZIP."""
-import hashlib,json
+import hashlib,json,re
 from pathlib import Path
 root=Path(__file__).resolve().parent
 files={n:(root/n).read_text() for n in ['history.py','provider.py','collector.py','colab_support.py']}
 manifest={n:hashlib.sha256(s.encode()).hexdigest() for n,s in files.items()}
+excluded_symbols=json.loads((root/'kr_excluded_symbols.json').read_text())
+assert isinstance(excluded_symbols,list) and excluded_symbols==sorted(set(excluded_symbols)) \
+    and all(isinstance(s,str) and re.fullmatch(r'[0-9A-Z]{6}',s) for s in excluded_symbols), \
+    'kr_excluded_symbols.json must be a sorted unique list of 6-character symbols'
 def md(text):return {'cell_type':'markdown','metadata':{},'source':text.splitlines(True)}
 def code(text):return {'cell_type':'code','metadata':{},'source':text.splitlines(True),'outputs':[],'execution_count':None}
 cells=[md('''# CloudTrend 한국·ETF Drive 자료수집기 v7 — 검증용 별도 버전
@@ -25,8 +29,8 @@ DATA_DATE = "" #@param {type:"string"}
 RUN_ID = "" #@param {type:"string"}
 # 중단 재개 시 이전 출력의 runId를 입력하세요. 비우면 새 ID입니다.
 OVERLAP_SESSIONS = 5 #@param {type:"integer"}
-EXCLUDED_SYMBOLS = [] # 이미 제외한 종목을 명시하면 자동 재편입하지 않습니다.
-'''),code('''#@title 2. 설치 및 Google Drive 연결
+EXCLUDED_SYMBOLS = __KR_EXCLUDED_SYMBOLS__ # kr_excluded_symbols.json의 상폐 확정 종목. 신규 수집에서 제외하며 과거 이력·리서치 매핑은 유지합니다.
+'''.replace('__KR_EXCLUDED_SYMBOLS__',repr(excluded_symbols))),code('''#@title 2. 설치 및 Google Drive 연결
 %pip install -q pandas==2.2.3 requests==2.32.5 beautifulsoup4==4.13.5 tqdm==4.67.1 ipython==8.37.0
 from google.colab import drive, userdata
 from pathlib import Path
