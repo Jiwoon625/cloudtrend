@@ -229,9 +229,9 @@ it("keeps saved M0 and turnover minimums from hiding explicit KRX review, and re
 
 it("distinguishes all three confirmed stage counts from an unconfirmed KRX result", () => {
   const html = render(row()).replace(/<[^>]+>/g, "");
-  expect(html).toContain("당일 원신호 · 확인된 0종목 · 판단 미확정 1종목");
+  expect(html).toContain("기술 원신호 · 확인된 0종목 · 판단 미확정 1종목");
   expect(html).toContain("하루 확인 대기 · 확인된 0종목 · 자료 판단 보류 1종목");
-  expect(html).toContain("진입 준비 · 확인된 보유 확인 대기 · 자료 판단 보류 1종목");
+  expect(html).toContain("운영 진입 후보 · 확인된 보유 확인 대기 · 자료 판단 보류 1종목");
 });
 
 it("keeps raw and technical filters separate and applies the same technical scope as dashboard", () => {
@@ -264,4 +264,52 @@ it("does not show an empty technical reference scope as confirmed zero when hold
   const html = render(row());
   expect(html).toContain("미보유 기술조건 참고");
   expect(html).toContain("미확인/1종목");
+});
+
+it("shows the same reconciliation counts and labels as the stock screener", () => {
+  const passedEtf = row({ eligible: true, dataStatus: "ready", score: 85, issues: [] });
+  passedEtf.instrument = { ...passedEtf.instrument, symbol: "069500", name: "통과 ETF" };
+  passedEtf.hardFilterPassed = true;
+  passedEtf.hardFilterStatus = "PASS";
+  passedEtf.grade = "A";
+  const pendingEtf = row();
+  pendingEtf.hardFilterPassed = false;
+  pendingEtf.hardFilterStatus = "PENDING";
+  pendingEtf.grade = "C";
+  const stockRow = (symbol: string, passed: boolean, grade: string) =>
+    ({
+      instrument: {
+        symbol,
+        name: `주식 ${symbol}`,
+        instrumentType: "STOCK",
+        sectorName: "시장대표",
+      },
+      snapshot: { tradeDate: date, close: 10000 },
+      hardFilterPassed: passed,
+      hardFilterStatus: passed ? "PASS" : "FAIL",
+      grade,
+    }) as ScreeningRow;
+  const html = renderToStaticMarkup(
+    <EtfScreener
+      analysis={
+        {
+          asOfDate: date,
+          rows: [
+            passedEtf,
+            pendingEtf,
+            stockRow("000002", true, "B"),
+            stockRow("000003", false, "A"),
+          ],
+        } as AnalysisResult
+      }
+    />,
+  ).replace(/<[^>]+>/g, "");
+  expect(html).toContain("전체 4건 중 ETF 2건(주식 2건 제외) 중 2건 표시");
+  expect(html).toContain("ETF 통과 1건 / 실격 0건 / 판단 보류 1건");
+  expect(html).toContain("전체 통과 2건 / 실격 1건 / 보류 1건");
+  expect(html).toContain("전체 통과 기준 A 1건 / B 1건");
+  expect(html).toContain("기술 원신호는 자격·보유와 무관한 기술 돌파 전체");
+  expect(html).toContain("운영 진입 후보는 운영 진입조건을 만족한 종목입니다");
+  expect(html).not.toContain("당일 원신호");
+  expect(html).not.toContain("진입 준비");
 });

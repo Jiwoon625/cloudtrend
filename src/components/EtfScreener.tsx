@@ -364,6 +364,28 @@ export function EtfScreener({
         <p className="text-xs text-muted-foreground">
           기준일 {analysis.asOfDate} · 전략 {ETF_POLICY.version} · 자료 {rows.length}종목
         </p>
+        <p className="text-xs text-muted-foreground">
+          전체 {analysis.rows.length}건 중 ETF {rows.length}건(주식{" "}
+          {analysis.rows.length - rows.length}건 제외) 중{" "}
+          <span className="text-foreground">{unknownExit ? "미확인" : `${shown.length}건`}</span>{" "}
+          표시 · ETF 통과 {rows.filter((r) => r.hardFilterPassed).length}건 / 실격{" "}
+          {rows.filter((r) => !r.hardFilterPassed && r.hardFilterStatus !== "PENDING").length}건 /
+          판단 보류 {rows.filter((r) => r.hardFilterStatus === "PENDING").length}건
+        </p>
+        <p className="text-xs text-muted-foreground">
+          전체 통과 {analysis.rows.filter((r) => r.hardFilterPassed).length}건 / 실격{" "}
+          {
+            analysis.rows.filter((r) => !r.hardFilterPassed && r.hardFilterStatus !== "PENDING")
+              .length
+          }
+          건 / 보류 {analysis.rows.filter((r) => r.hardFilterStatus === "PENDING").length}건 · 전체
+          통과 기준 A {analysis.rows.filter((r) => r.hardFilterPassed && r.grade === "A").length}건
+          / B {analysis.rows.filter((r) => r.hardFilterPassed && r.grade === "B").length}건
+        </p>
+        <p className="text-xs text-muted-foreground">
+          기술 원신호는 자격·보유와 무관한 기술 돌파 전체이고, 운영 진입 후보는 운영 진입조건을
+          만족한 종목입니다.
+        </p>
       </header>
       {krxPending && (
         <section
@@ -387,7 +409,7 @@ export function EtfScreener({
       )}
       <div className="grid gap-3 sm:grid-cols-3 text-sm">
         <div className="rounded-lg border p-3">
-          당일 원신호 · 확인된{" "}
+          기술 원신호 · 확인된{" "}
           {
             rows.filter(
               (r) => isOperationalSignalDate(analysis.asOfDate) && evidenceFor(r).rawOnset === true,
@@ -395,7 +417,7 @@ export function EtfScreener({
           }
           종목
           {rawUnknownCount > 0
-            ? ` · 판단 미확정 ${rawUnknownCount}종목 (전체 원신호 수 미확정)`
+            ? ` · 판단 미확정 ${rawUnknownCount}종목 (전체 기술 원신호 수 미확정)`
             : ""}
         </div>
         <div className="rounded-lg border p-3">
@@ -411,7 +433,7 @@ export function EtfScreener({
           종목{decisionUnknownCount > 0 ? ` · 자료 판단 보류 ${decisionUnknownCount}종목` : ""}
         </div>
         <div className="rounded-lg border p-3">
-          진입 준비 · 확인된{" "}
+          운영 진입 후보 · 확인된{" "}
           {positionContext && !ledgerError ? rows.filter(actionable).length : "보유 확인 대기"}
           {decisionUnknownCount > 0 ? ` · 자료 판단 보류 ${decisionUnknownCount}종목` : ""}
         </div>
@@ -444,9 +466,9 @@ export function EtfScreener({
           <option value="equity">전략 대상 · 부분 판단 포함</option>
           <option value="partial">KRX 대기 · 부분 판단 (기술 미확인 포함)</option>
           <option value="preliminary">예비 M0 80점 이상 · 전일 KRX 기준</option>
-          <option value="raw">당일 원신호 · 확인된 종목</option>
+          <option value="raw">기술 원신호 · 확인된 종목</option>
           <option value="technical">기술조건 참고 · 미보유 전략 대상</option>
-          <option value="entry">진입 준비</option>
+          <option value="entry">운영 진입 후보</option>
           <option value="pending">하루 확인 대기</option>
           <option value="rejected">하루 확인 탈락</option>
           <option value="exit" disabled={!positionContext || !!ledgerError}>
@@ -456,7 +478,7 @@ export function EtfScreener({
           <option value="all">전체 ETF</option>
         </select>
         <span className="text-sm text-muted-foreground">
-          {unknownExit ? "미확인" : shown.length}/{rows.length}종목 · 진입 준비{" "}
+          {unknownExit ? "미확인" : shown.length}/{rows.length}종목 · 운영 진입 후보{" "}
           {positionContext && !ledgerError ? rows.filter(actionable).length : "미확인"}건
           {decisionUnknownCount > 0 ? ` · 진입 자료 판단 보류 ${decisionUnknownCount}종목` : ""} ·
           KRX 대기 {rows.filter((r) => evidenceFor(r).krxPending).length}건 · 데이터·대상 점검{" "}
@@ -512,9 +534,9 @@ export function EtfScreener({
       {filter === "partial" || filter === "technical" || filter === "preliminary" ? (
         <p className="text-xs text-warn" role="status">
           KRX 대기 중에는 실제 관측된 전일 시총·20일 거래대금으로 계산한 예비 M0를 최종 M0와 분리해
-          표시합니다. 예비 M0 80점 이상은 최종 진입 준비가 아니며, 다음 아침 새 KRX 자료로 확정해야
-          합니다. 미확인 값은 부분 보기에서 필터 제외되고 필터값은 유지되며, 다른 보기에서는 기존
-          최종 기준을 적용합니다.
+          표시합니다. 예비 M0 80점 이상은 최종 운영 진입 후보가 아니며, 다음 아침 새 KRX 자료로
+          확정해야 합니다. 미확인 값은 부분 보기에서 필터 제외되고 필터값은 유지되며, 다른
+          보기에서는 기존 최종 기준을 적용합니다.
         </p>
       ) : null}
       {unknownExit ? (
