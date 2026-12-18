@@ -30,6 +30,7 @@ RUN_ID = "" #@param {type:"string"}
 # 중단 재개 시 이전 출력의 runId를 입력하세요. 비우면 새 ID입니다.
 OVERLAP_SESSIONS = 5 #@param {type:"integer"}
 EXCLUDED_SYMBOLS = __KR_EXCLUDED_SYMBOLS__ # kr_excluded_symbols.json의 상폐 확정 종목. 신규 수집에서 제외하며 과거 이력·리서치 매핑은 유지합니다.
+REFRESH_SYMBOLS = [] # 수정주가 재계산 종목만 명시하면 최근 120거래일을 다시 수집합니다. 비우면 리프레시 없음.
 '''.replace('__KR_EXCLUDED_SYMBOLS__',repr(excluded_symbols))),code('''#@title 2. 설치 및 Google Drive 연결
 %pip install -q pandas==2.2.3 requests==2.32.5 beautifulsoup4==4.13.5 tqdm==4.67.1 ipython==8.37.0
 from google.colab import drive, userdata
@@ -66,7 +67,8 @@ if DO_COLLECT:
     print('Toss 허용 IP 확인:',requests.get('https://api.ipify.org',timeout=15).text.strip())
     from collector import collect
     collection = collect(VERIFIED,baseline_manifest,RUN_ROOT,cutoff=DATA_DATE,
-                         run_id=RUN_ID,excluded_symbols=EXCLUDED_SYMBOLS,overlap=OVERLAP_SESSIONS)
+                         run_id=RUN_ID,excluded_symbols=EXCLUDED_SYMBOLS,overlap=OVERLAP_SESSIONS,
+                         refresh_symbols=REFRESH_SYMBOLS)
     print('완료 여부:',collection['complete'])
 else:
     print('읽기 검증 완료. 실제 수집은 DO_COLLECT를 켜고 실행하세요.')

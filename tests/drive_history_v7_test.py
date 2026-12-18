@@ -35,9 +35,22 @@ class Contracts(unittest.TestCase):
         plans=incremental_plan({'000001':set(sessions),'000002':set(sessions)},['000001','000002'],sessions,
                                overlap=1,refresh_symbols=['000002'],refresh_overlap=MIN_ADJUSTED_REFRESH)
         pair={'symbol':'000002','date':sessions[-3],'field':'close','before':'100','after':'50','provider':'TOSS_ADJUSTED_CANDLE'}
-        accepted=review_adjusted_corrections([pair],plans)
+        collected={'000002':sessions[-MIN_ADJUSTED_REFRESH:]}
+        accepted=review_adjusted_corrections([pair],plans,collected_dates=collected)
         self.assertTrue(accepted['accepted']);self.assertEqual(accepted['detectedCount'],1)
         self.assertEqual(accepted['windowSessions'],MIN_ADJUSTED_REFRESH)
+        self.assertEqual(accepted['coverageSessions'],MIN_ADJUSTED_REFRESH)
+        # The plan alone is not proof: without collected-date evidence, or with a
+        # truncated refresh (e.g. a checkpoint lost to a full /tmp), never accept.
+        unverified=review_adjusted_corrections([pair],plans)
+        self.assertFalse(unverified['accepted'])
+        self.assertEqual(unverified['rejected'][0]['reason'],'REFRESH_COVERAGE_UNVERIFIED')
+        truncated=review_adjusted_corrections(
+            [pair],plans,collected_dates={'000002':sessions[-MIN_ADJUSTED_REFRESH:-1]})
+        self.assertFalse(truncated['accepted'])
+        self.assertEqual(truncated['rejected'][0]['reason'],'REFRESH_COVERAGE_INCOMPLETE')
+        self.assertEqual(truncated['rejected'][0]['missingCount'],1)
+        self.assertEqual(truncated['coverageSessions'],MIN_ADJUSTED_REFRESH-1)
         unscoped=review_adjusted_corrections([{**pair,'symbol':'000001'}],plans)
         self.assertFalse(unscoped['accepted']);self.assertEqual(unscoped['rejected'][0]['reason'],'NO_ADJUSTED_REFRESH_WINDOW')
         unproven=review_adjusted_corrections([{**pair,'provider':'TOSS_RAW_CANDLE'}],plans)
@@ -47,6 +60,20 @@ class Contracts(unittest.TestCase):
         short=review_adjusted_corrections([pair],incremental_plan(
             {'000002':set(sessions)},['000002'],sessions,overlap=1,refresh_symbols=['000002'],refresh_overlap=60))
         self.assertFalse(short['accepted']);self.assertEqual(short['rejected'][0]['reason'],'REFRESH_WINDOW_TOO_SHORT')
+        # A claimed 120-session window over a shorter actual history is still too short.
+        young=review_adjusted_corrections([pair],incremental_plan(
+            {'000002':set(sessions[20:])},['000002'],sessions,overlap=1,
+            refresh_symbols=['000002'],refresh_overlap=MIN_ADJUSTED_REFRESH),
+            collected_dates=collected)
+        self.assertFalse(young['accepted']);self.assertEqual(young['rejected'][0]['reason'],'REFRESH_WINDOW_TOO_SHORT')
+        # An old gap pulls plan start before the window; a restatement in that gap span
+        # is outside the refreshed window even though it is after plan start.
+        gapped=incremental_plan({'000002':set(sessions)-{sessions[5]}},['000002'],sessions,overlap=1,
+                                refresh_symbols=['000002'],refresh_overlap=MIN_ADJUSTED_REFRESH)
+        self.assertEqual(gapped[0]['start'],sessions[5])
+        early=review_adjusted_corrections([{**pair,'date':sessions[5]}],gapped,collected_dates=collected)
+        self.assertFalse(early['accepted'])
+        self.assertEqual(early['rejected'][0]['reason'],'RESTATEMENT_OUTSIDE_REFRESH_WINDOW')
         self.assertFalse(review_adjusted_corrections([],plans)['accepted'])
 
     def test_gaps_are_not_recent_three_calendar_days(self):
@@ -160,3 +187,17 @@ class CollectorFlow(unittest.TestCase):
             excluded=collect(baseline,manifest,root,cutoff=sessions[-1],run_id='missing01');self.assertTrue(excluded['complete']);self.assertEqual(excluded['requestedSymbols'],['000001']);self.assertEqual(excluded['missingPriceExcludedSymbols'][0]['symbol'],'000002')
             mode['value']='pending';p._OFFICIAL_QA=[]
             pending=collect(baseline,manifest,root,cutoff=sessions[-1],run_id='pending01');self.assertEqual(pending['krxPublicationEvidence']['phase'],'PRELIMINARY')
+            # A completed run must not silently satisfy a later refresh request.
+            with self.assertRaisesRegex(ValueError,'different collection parameters|different parameters'):
+                collect(baseline,manifest,root,cutoff=sessions[-1],run_id='resume001',refresh_symbols=['000002'])
+            # A refresh whose actual coverage cannot reach 120 sessions stays incomplete.
+            mode['value']='ok';p._OFFICIAL_QA=[]
+            short_refresh=collect(baseline,manifest,root,cutoff=sessions[-1],run_id='refresh01',refresh_symbols=['000002'])
+            self.assertFalse(short_refresh['complete'])
+            self.assertEqual(short_refresh['adjustedRefreshFailures'][0]['reason'],'REFRESH_COVERAGE_INCOMPLETE')
+            self.assertFalse(short_refresh['correctionReview']['accepted'])
+            # A price-excluded refresh target is a failure, not a silent exclusion.
+            mode['value']='price-missing';p._OFFICIAL_QA=[]
+            excluded_refresh=collect(baseline,manifest,root,cutoff=sessions[-1],run_id='refresh02',refresh_symbols=['000002'])
+            self.assertFalse(excluded_refresh['complete'])
+            self.assertEqual(excluded_refresh['adjustedRefreshFailures'][0]['reason'],'REFRESH_TARGET_PRICE_EXCLUDED')
