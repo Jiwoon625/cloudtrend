@@ -184,6 +184,9 @@ describe("ETF report-only score evidence", () => {
       ...template,
       instrument: { ...template.instrument, symbol: "218420" },
       grade: change === "new" ? "A" : "B",
+      // Grade changes count passed entries only, like grade A/B counts.
+      hardFilterPassed: true,
+      hardFilterStatus: "PASS" as const,
       etfStrategy: { ...etf().etfStrategy!, date: analysis.asOfDate },
       krxReviewReference: { reviewDate: analysis.asOfDate, fields: {} },
     }));

@@ -158,13 +158,26 @@ describe("compact stock screener", () => {
     expect(html).toContain("계산된 조건별 판단");
   });
   it("keeps the KRX publication explanation above the list once", () => {
+    const passedStock = row("000002");
+    passedStock.hardFilterPassed = true;
+    passedStock.hardFilterStatus = "PASS";
+    const passedEtf = row("000003");
+    passedEtf.instrument = { ...passedEtf.instrument, instrumentType: "ETF" };
+    passedEtf.hardFilterPassed = true;
+    passedEtf.hardFilterStatus = "PASS";
+    passedEtf.grade = "B";
     const analysis = {
       asOfDate: date,
-      rows: [row(), row("000002")],
+      rows: [row(), passedStock, passedEtf],
       tradeDates: ["2026-10-07", date],
       marketGate: { status: "RISK_OFF", metCount: 0 },
     } as AnalysisResult;
     const html = renderToStaticMarkup(<ScreenerView mode="STOCK" analysis={analysis} />);
+    expect(html).toContain("전체 3건 중 주식 2건(ETF 1건 제외)");
+    expect(html).toContain("전체 통과 2건 / 실격 0건 / 보류 1건");
+    expect(html).toContain("전체 통과 기준 A 1건 / B 1건");
+    expect(html).toContain("기술 원신호는 자격·보유와 무관한 기술 돌파 전체");
+    expect(html).toContain("운영 진입 후보는 운영");
     expect((html.match(/08:00 KST/g) ?? []).length).toBe(1);
     expect(html).toContain("주식 핵심 목록");
     expect(html).not.toContain("기준일 시가총액 미확인 · 판단 보류");

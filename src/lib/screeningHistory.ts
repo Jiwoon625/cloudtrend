@@ -74,11 +74,16 @@ export function diffSnapshots(
   if (!previous) return { previous: null, newGradeA: [], droppedAtoB: [] };
 
   const prevMap = new Map(previous.entries.map((e) => [e.symbol, e]));
+  // Match gradeACount/gradeBCount, which count passed entries only.
+  const wasPassedGradeA = (symbol: string) => {
+    const previousEntry = prevMap.get(symbol);
+    return previousEntry?.hardFilterPassed === true && previousEntry.grade === "A";
+  };
   const newGradeA = current.entries.filter(
-    (e) => e.grade === "A" && prevMap.get(e.symbol)?.grade !== "A",
+    (e) => e.hardFilterPassed && e.grade === "A" && !wasPassedGradeA(e.symbol),
   );
   const droppedAtoB = current.entries.filter(
-    (e) => prevMap.get(e.symbol)?.grade === "A" && e.grade === "B",
+    (e) => e.hardFilterPassed && e.grade === "B" && wasPassedGradeA(e.symbol),
   );
   return { previous, newGradeA, droppedAtoB };
 }

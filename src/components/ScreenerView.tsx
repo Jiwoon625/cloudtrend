@@ -42,9 +42,9 @@ type PresetId =
   | "EXIT";
 
 const PRESETS: Array<{ id: PresetId; label: string; test: (r: ScreeningRow) => boolean }> = [
-  { id: "TECHNICAL_ONSET", label: "원신호", test: () => false },
+  { id: "TECHNICAL_ONSET", label: "기술 원신호", test: () => false },
   { id: "KOSPI_PENDING", label: "확인 대기", test: () => false },
-  { id: "ENTRY", label: "진입 준비", test: isOperationalEntry },
+  { id: "ENTRY", label: "운영 진입 후보", test: isOperationalEntry },
   { id: "EXIT", label: "보유 청산", test: () => false },
   {
     id: "JUDGMENT_PENDING",
@@ -238,12 +238,31 @@ export function ScreenerView({ mode, analysis }: { mode: Mode; analysis: Analysi
               : ""}
           </p>
           <p className="text-[12px] text-muted-foreground">
-            분석 종목 {base.length}건 중{" "}
-            <span className="text-foreground">{filtered.length}건</span> 표시 · 통과{" "}
-            {base.filter((r) => r.hardFilterPassed).length}건 / 실격{" "}
+            전체 {analysis.rows.length}건 중 {mode === "STOCK" ? "주식" : "ETF"} {base.length}건(
+            {mode === "STOCK" ? "ETF" : "주식"} {analysis.rows.length - base.length}건 제외) 중{" "}
+            <span className="text-foreground">{filtered.length}건</span> 표시 ·{" "}
+            {mode === "STOCK" ? "주식" : "ETF"} 통과 {base.filter((r) => r.hardFilterPassed).length}
+            건 / 실격{" "}
             {base.filter((r) => !r.hardFilterPassed && r.hardFilterStatus !== "PENDING").length}건 /
             판단 보류 {base.filter((r) => r.hardFilterStatus === "PENDING").length}건
           </p>
+          <p className="text-[12px] text-muted-foreground">
+            전체 통과 {analysis.rows.filter((r) => r.hardFilterPassed).length}건 / 실격{" "}
+            {
+              analysis.rows.filter((r) => !r.hardFilterPassed && r.hardFilterStatus !== "PENDING")
+                .length
+            }
+            건 / 보류 {analysis.rows.filter((r) => r.hardFilterStatus === "PENDING").length}건 ·
+            전체 통과 기준 A{" "}
+            {analysis.rows.filter((r) => r.hardFilterPassed && r.grade === "A").length}건 / B{" "}
+            {analysis.rows.filter((r) => r.hardFilterPassed && r.grade === "B").length}건
+          </p>
+          {mode === "STOCK" ? (
+            <p className="text-[12px] text-muted-foreground">
+              기술 원신호는 자격·보유와 무관한 기술 돌파 전체이고, 운영 진입 후보는 운영 진입조건을
+              만족한 종목입니다.
+            </p>
+          ) : null}
         </div>
         <PdfExportButton
           documentTitle={`CloudTrend ${mode === "STOCK" ? "주식" : "ETF"} 스크리너 ${analysis.asOfDate}`}
