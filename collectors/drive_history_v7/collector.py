@@ -54,24 +54,48 @@ def incremental_plan(dates, universe, sessions, overlap=5, pending_dates=(), ref
                       'providerSessions':sum(d>=start for d in sessions)})
     return plans
 
-def review_adjusted_corrections(corrections, plans, *, minimum_window=MIN_ADJUSTED_REFRESH):
+def refresh_window(plan):
+    """The actual last-window sessions a refresh must re-collect, not the plan start.
+
+    `plan['start']` can sit far before the window when an old gap is also being filled, so
+    judging coverage from start/end alone would admit restatements outside the refreshed
+    span. Pending recheck dates older than the window likewise do not widen it.
+    """
+    recheck=sorted(set(plan.get('recheckSessions') or []))
+    window=plan.get('windowSessions') or 0
+    return recheck[-window:] if window and len(recheck)>=window else recheck
+
+def review_adjusted_corrections(corrections, plans, *, minimum_window=MIN_ADJUSTED_REFRESH,
+                                collected_dates=None):
     """Decide whether detected restatements are fully covered by a requested adjusted refresh.
 
     A restatement may only leave quarantine when every changed pair belongs to a symbol whose
-    provider candle series was re-collected over the whole indicator window. Anything else
+    provider candle series was re-collected over the whole indicator window. The plan alone
+    is not proof: `collected_dates` must carry the dates actually present in the collected
+    frame/checkpoint for each corrected symbol, so a truncated refresh (for example a
+    temporary file lost to a full /tmp) cannot be reported as accepted=true. Anything else
     stays an unresolved correction and keeps the run incomplete.
     """
     by_symbol={p['symbol']:p for p in plans}
     symbols=sorted({c['symbol'] for c in corrections}); dates=sorted({c['date'] for c in corrections})
-    rejected=[]
+    rejected=[]; coverage=[]
     for symbol in symbols:
         plan=by_symbol.get(symbol)
         if plan is None: rejected.append({'symbol':symbol,'reason':'SYMBOL_NOT_IN_COLLECTION_PLAN'});continue
         if not plan.get('adjustedRefresh'): rejected.append({'symbol':symbol,'reason':'NO_ADJUSTED_REFRESH_WINDOW'});continue
-        if plan['windowSessions']<minimum_window: rejected.append({'symbol':symbol,'reason':'REFRESH_WINDOW_TOO_SHORT'});continue
+        window=refresh_window(plan)
+        if plan['windowSessions']<minimum_window or len(window)<minimum_window:
+            rejected.append({'symbol':symbol,'reason':'REFRESH_WINDOW_TOO_SHORT'});continue
         days=sorted({c['date'] for c in corrections if c['symbol']==symbol})
-        if days and (days[0]<plan['start'] or days[-1]>plan['end']):
-            rejected.append({'symbol':symbol,'reason':'RESTATEMENT_OUTSIDE_REFRESH_WINDOW'})
+        if not set(days)<=set(window):
+            rejected.append({'symbol':symbol,'reason':'RESTATEMENT_OUTSIDE_REFRESH_WINDOW'});continue
+        if not collected_dates or symbol not in collected_dates:
+            rejected.append({'symbol':symbol,'reason':'REFRESH_COVERAGE_UNVERIFIED'});continue
+        collected=set(collected_dates[symbol]); missing=[d for d in window if d not in collected]
+        coverage.append(len(window)-len(missing))
+        if missing:
+            rejected.append({'symbol':symbol,'reason':'REFRESH_COVERAGE_INCOMPLETE',
+                             'missingCount':len(missing),'missingSessions':missing[:10]})
     for c in corrections:
         if c.get('provider')!='TOSS_ADJUSTED_CANDLE':
             rejected.append({'symbol':c['symbol'],'date':c['date'],'field':c['field'],'reason':'UNPROVEN_PROVIDER'});break
@@ -82,6 +106,7 @@ def review_adjusted_corrections(corrections, plans, *, minimum_window=MIN_ADJUST
             'pairCount':len({(c['symbol'],c['date']) for c in corrections}),'dates':dates,
             'fields':sorted({c['field'] for c in corrections}),'provider':'TOSS_ADJUSTED_CANDLE',
             'minimumWindowSessions':minimum_window,'windowSessions':min(windows) if windows else 0,
+            'coverageSessions':min(coverage) if coverage else 0,
             'reason':'ADJUSTED_RESTATEMENT_COVERED_BY_REFRESH_WINDOW' if accepted else 'UNCOVERED_PRICE_RESTATEMENT',
             'rejected':rejected[:50]}
 
@@ -132,14 +157,14 @@ def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(
     run=Path(root)/'runs'/run_id; run.mkdir(parents=True,exist_ok=True)
     with run_lock(run):
         code_hashes={n:sha((Path(__file__).parent/n).read_bytes()) for n in ['history.py','provider.py','collector.py','colab_support.py']}
-        request_key=sha(json.dumps({'codeHashes':code_hashes,'cutoff':cutoff,'excluded':sorted(excluded_symbols),'overlap':overlap,'baseline':BASELINE_SHA,'version':VERSION},sort_keys=True).encode())
+        request_key=sha(json.dumps({'codeHashes':code_hashes,'cutoff':cutoff,'excluded':sorted(excluded_symbols),'overlap':overlap,'refreshSymbols':sorted(set(refresh_symbols)),'refreshOverlap':refresh_overlap if refresh_symbols else 0,'baseline':BASELINE_SHA,'version':VERSION},sort_keys=True).encode())
         request_path=run/'request-identity.txt'
         if request_path.exists():require(request_path.read_text()==request_key,'Run ID already has different collection parameters')
         else:atomic(request_path,request_key.encode())
         # A completed run is immutable. Reusing its ID returns exact verified artifacts, not a new collection.
         final=run/'complete-manifest.json'
         if final.exists():
-            done=json.loads(final.read_text());require(done['baselineSha256']==BASELINE_SHA and done['cutoffDateInclusive']==cutoff,'Completed run has different parameters')
+            done=json.loads(final.read_text());require(done['baselineSha256']==BASELINE_SHA and done['cutoffDateInclusive']==cutoff and done.get('adjustedRefreshSymbols',[])==sorted(set(refresh_symbols)) and done.get('adjustedRefreshWindow',0)==(refresh_overlap if refresh_symbols else 0) and not done.get('adjustedRefreshFailures'),'Completed run has different parameters')
             for f in done['files']:checked((run/f['name']).read_bytes(),f)
             return done
         created_path=run/'created-at.txt'
@@ -172,7 +197,7 @@ def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(
         atomic(run/'collection-plan.json',json.dumps({'plans':plans,'lastActualPriceDates':last_price,'excludedSymbols':sorted(exclusions),
                                                       'adjustedRefreshSymbols':sorted(set(refresh_symbols))},ensure_ascii=False,indent=2).encode())
         publication=publication_evidence(p,sessions,datetime.now(timezone.utc).isoformat())
-        expected=[];missing=[];price_excluded=[];corrections=[]
+        expected=[];missing=[];price_excluded=[];corrections=[];refresh_failures=[];collected_dates={};refresh=set(refresh_symbols)
         for n,plan in enumerate(plans):
             symbol=plan['symbol'];file=run/'checkpoints'/f'{symbol}.csv';receipt=file.with_suffix('.json')
             key=sha(json.dumps({'plan':plan,'baseline':BASELINE_SHA,'phase':publication['phase'],'version':VERSION},sort_keys=True).encode())
@@ -195,7 +220,9 @@ def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(
                     require(not frame.duplicated(['symbol','date']).any(),'Duplicate symbol/date')
                     latest=frame.loc[frame.date.eq(cutoff)]
                     if latest.empty or not pd.to_numeric(latest.close,errors='coerce').gt(0).all():
-                        price_excluded.append({'symbol':symbol,'reason':'NO_POSITIVE_PRICE_ON_TARGET_SESSION','lastActualPriceDate':last_price.get(symbol)});continue
+                        price_excluded.append({'symbol':symbol,'reason':'NO_POSITIVE_PRICE_ON_TARGET_SESSION','lastActualPriceDate':last_price.get(symbol)})
+                        if symbol in refresh:refresh_failures.append({'symbol':symbol,'reason':'REFRESH_TARGET_PRICE_EXCLUDED'})
+                        continue
                     require(set(plan['missingSessions'])<=set(frame.date),'Requested missing sessions remain unfilled; distinguish suspension/listing using provider evidence')
                     quality=p._completion_quality(frame,symbol);require(quality['ok'],'Existing collector quality contract failed')
                     market='ETF' if symbol in p.ETF_SET else metadata[symbol]['market']
@@ -207,7 +234,21 @@ def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(
                         frame.loc[frame.date.eq(cutoff),'marketCapSource']='PENDING_PUBLICATION'
                     raw=frame_csv(frame);atomic(file,raw);atomic(receipt,json.dumps({'key':key,'bytes':len(raw),'sha256':sha(raw),'quality':quality},ensure_ascii=False).encode())
                 except Exception:
-                    missing.append({'symbol':symbol,'reason':'COLLECTION_OR_COVERAGE_FAILED'});continue
+                    missing.append({'symbol':symbol,'reason':'COLLECTION_OR_COVERAGE_FAILED'})
+                    if symbol in refresh:refresh_failures.append({'symbol':symbol,'reason':'REFRESH_COLLECTION_FAILED'})
+                    continue
+            if plan['adjustedRefresh']:
+                # The plan is a request, not evidence. Only dates actually present in the
+                # collected frame, backed by a non-empty checkpoint file, prove coverage.
+                window=refresh_window(plan);frame_dates={str(d) for d in frame.date}
+                absent=[d for d in window if d not in frame_dates]
+                if len(window)<MIN_ADJUSTED_REFRESH or absent:
+                    refresh_failures.append({'symbol':symbol,'reason':'REFRESH_COVERAGE_INCOMPLETE',
+                                             'windowSessions':len(window),'missingCount':len(absent),
+                                             'missingSessions':absent[:10]});continue
+                if not file.exists() or file.stat().st_size==0 or not receipt.exists():
+                    refresh_failures.append({'symbol':symbol,'reason':'REFRESH_CHECKPOINT_MISSING'});continue
+                collected_dates[symbol]=sorted(frame_dates)
             for row in frame.to_dict('records'):
                 old=old_prices.get((symbol,row['date']),{})
                 for field in ('open','high','low','close'):
@@ -221,12 +262,26 @@ def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(
             frame=frame.loc[frame.date.ge(first)].copy();frame['symbol']=symbol;frame['name']=symbol;frame['market']='INDEX';frame['securityType']='INDEX';frame['priceSource']='TOSS_MARKET_INDICATOR'
             flow=p.get_market_investor_flow_frame(symbol,sum(d>=first for d in sessions));frame=p.merge_on_date(frame,[flow]);frame['tradingValue']=0;frame['tradingValueSource']='NOT_APPLICABLE_INDEX';frame['investorValueSource']='TOSS_MARKET_INDICATOR_KRW'
             file=run/'checkpoints'/f'{symbol}.csv';atomic(file,frame_csv(frame));expected.append(file)
+        # A checkpoint lost after collection (full temporary storage, interrupted copy) must
+        # not ride along as verified coverage: drop it from the delta and from the evidence.
+        present=[]
+        for f in expected:
+            symbol=f.stem
+            if f.exists() and f.stat().st_size>0:present.append(f);continue
+            if symbol in refresh:
+                collected_dates.pop(symbol,None)
+                if not any(x['symbol']==symbol for x in refresh_failures):
+                    refresh_failures.append({'symbol':symbol,'reason':'REFRESH_CHECKPOINT_MISSING'})
+            elif symbol not in {m['symbol'] for m in missing}:
+                missing.append({'symbol':symbol,'reason':'CHECKPOINT_MISSING'})
+        expected=present
         atomic(run/'corrections.json',json.dumps(corrections,ensure_ascii=False,indent=2).encode())
         # A restatement leaves quarantine only when every changed pair sits inside a requested
-        # adjusted-refresh window of at least MIN_ADJUSTED_REFRESH sessions.
-        correction_review=review_adjusted_corrections(corrections,plans)
+        # adjusted-refresh window of at least MIN_ADJUSTED_REFRESH sessions that was actually
+        # collected, as proven by the checkpoint-backed dates above.
+        correction_review=review_adjusted_corrections(corrections,plans,collected_dates=collected_dates)
         atomic(run/'correction-review.json',json.dumps(correction_review,ensure_ascii=False,indent=2).encode())
-        complete=not missing and (not corrections or correction_review['accepted'])
+        complete=not missing and not refresh_failures and (not corrections or correction_review['accepted'])
         archive=run/'delta.zip';buf=io.BytesIO();entries=[]
         with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
             for f in expected:
@@ -243,6 +298,8 @@ def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(
                 'missingSymbolCount':len(missing),'missingIndexSymbols':[], 'correctionCount':len(corrections),
                 'correctionReview':correction_review,
                 'adjustedRefreshSymbols':sorted(set(refresh_symbols)),'adjustedRefreshWindow':refresh_overlap if refresh_symbols else 0,
+                'adjustedRefreshFailures':refresh_failures,
+                'adjustedRefreshCoverage':{s:len(set(collected_dates[s])&set(refresh_window(next(p for p in plans if p['symbol']==s)))) for s in sorted(collected_dates)},
                 'latestKrxPublicationPending':publication['phase']=='PRELIMINARY','latestKrxPendingDate':cutoff if publication['phase']=='PRELIMINARY' else None,
                 'krxPublicationEvidence':publication,'deltaMembers':entries,
                 'files':[{'name':'delta.zip','bytes':archive.stat().st_size,'sha256':sha(archive.read_bytes())}],
