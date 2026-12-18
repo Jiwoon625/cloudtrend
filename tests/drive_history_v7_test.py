@@ -191,3 +191,211 @@ class CollectorFlow(unittest.TestCase):
             excluded_refresh=collect(baseline,manifest,root,cutoff=sessions[-1],run_id='refresh02',refresh_symbols=['000002'])
             self.assertFalse(excluded_refresh['complete'])
             self.assertEqual(excluded_refresh['adjustedRefreshFailures'][0]['reason'],'REFRESH_TARGET_PRICE_EXCLUDED')
+
+
+class DataGoKrProvider(unittest.TestCase):
+    """공공데이터포털 시세정보 V3 어댑터 — 기존 KRX 정규화 계약과 스위치 검증."""
+    def setUp(self):
+        import provider as p
+        self.p=p
+        self._saved={k:os.environ.get(k) for k in ('OFFICIAL_PRICE_PROVIDER','DATA_GO_KR_SERVICE_KEY','KRX_OPENAPI_KEY','CLOUDTREND_STATE_ROOT')}
+        self._saved_globals={k:getattr(self.p,k) for k in ('OUTPUT_ROOT','REFRESH_CACHE') if hasattr(self.p,k)}
+        for k in ('OUTPUT_ROOT','REFRESH_CACHE'):
+            if hasattr(self.p,k):delattr(self.p,k)
+        self._reset()
+    def tearDown(self):
+        p=self.p
+        if getattr(p,'_OFFICIAL_DB',None) is not None:
+            try:p._OFFICIAL_DB.close()
+            except Exception:pass
+        for k,v in self._saved.items():
+            if v is None:os.environ.pop(k,None)
+            else:os.environ[k]=v
+        for k in ('OUTPUT_ROOT','REFRESH_CACHE'):
+            if hasattr(p,k):delattr(p,k)
+        for k,v in self._saved_globals.items():setattr(p,k,v)
+        self._reset()
+    def _reset(self):
+        p=self.p
+        p._OFFICIAL_CLIENT=None;p._OFFICIAL_DB=None;p._OFFICIAL_LOADED.clear();p._OFFICIAL_FAILURE=None;p._OFFICIAL_QA.clear()
+    @staticmethod
+    def dg_stock_row(**over):
+        row={'basDt':'20261217','srtnCd':'005930','isinCd':'KR7005930003','itmsNm':'삼성전자','mrktCtg':'KOSPI',
+             'clpr':'179000','vs':'5000','fltRt':'2.87','mkp':'180700','hipr':'181000','lopr':'176200',
+             'trqu':'17556721','trPrc':'3130572104020','lstgStCnt':'5846278608','mrktTotAmt':'1046483870832000'}
+        row.update(over);return row
+    @staticmethod
+    def krx_stock_row(**over):
+        row={'BAS_DD':'20261217','ISU_CD':'005930','ISU_NM':'삼성전자','MKT_NM':'KOSPI','SECT_TP_NM':'',
+             'TDD_CLSPRC':'179000','CMPPREVDD_PRC':'5000','FLUC_RT':'2.87','TDD_OPNPRC':'180700','TDD_HGPRC':'181000',
+             'TDD_LWPRC':'176200','ACC_TRDVOL':'17556721','ACC_TRDVAL':'3130572104020','MKTCAP':'1046483870832000','LIST_SHRS':'5846278608'}
+        row.update(over);return row
+    @staticmethod
+    def dg_etf_row(**over):
+        row={'basDt':'20261217','srtnCd':'0000D0','isinCd':'KR70000D0009','itmsNm':'TIGER 엔비디아미국채커버드콜밸런스(합성)',
+             'clpr':'7305','vs':'30','fltRt':'.41','nav':'7292.21','mkp':'7275','hipr':'7350','lopr':'7275',
+             'trqu':'43286','trPrc':'316367827','mrktTotAmt':'46752000000','stLstgCnt':'6400000',
+             'bssIdxIdxNm':'KEDI 엔비디아미국채30년타겟커버드콜혼합지수(TR)','bssIdxClpr':'1087.961','nPptTotAmt':'46670118569'}
+        row.update(over);return row
+    @staticmethod
+    def krx_etf_row(**over):
+        row={'BAS_DD':'20261217','ISU_CD':'0000D0','ISU_NM':'TIGER 엔비디아미국채커버드콜밸런스(합성)','TDD_CLSPRC':'7305',
+             'CMPPREVDD_PRC':'30','FLUC_RT':'0.41','NAV':'7292.21','TDD_OPNPRC':'7275','TDD_HGPRC':'7350','TDD_LWPRC':'7275',
+             'ACC_TRDVOL':'43286','ACC_TRDVAL':'316367827','MKTCAP':'46752000000','INVSTASST_NETASST_TOTAMT':'46670118569',
+             'LIST_SHRS':'6400000','IDX_IND_NM':'KEDI 엔비디아미국채30년타겟커버드콜혼합지수(TR)','OBJ_STKPRC_IDX':'1087.961'}
+        row.update(over);return row
+    def test_datagokr_normalize_matches_existing_krx_schema(self):
+        import pandas as pd
+        p=self.p
+        krx=p.official_normalize([self.krx_stock_row()],'KOSPI','20261217')
+        dg=p.datagokr_normalize([self.dg_stock_row()],'KOSPI','20261217')
+        self.assertEqual(list(dg.columns),list(krx.columns))
+        cols=[c for c in krx.columns if c!='priceSource']
+        self.assertEqual(dg[cols].to_dict('records'),krx[cols].to_dict('records'))
+        self.assertEqual(dg.loc[0,'priceSource'],'DATA_GO_KR_UNADJUSTED')
+        self.assertEqual(dg.loc[0,'marketCapSource'],'KRX_STOCK')
+        # ETF: 3자리 소수 지수값, 영문 포함 6자리 종목코드, 총자산(nPptTotAmt) 필드까지 같은 스키마
+        krx_et=p.official_normalize([self.krx_etf_row()],'ETF','20261217')
+        dg_et=p.datagokr_normalize([self.dg_etf_row()],'ETF','20261217')
+        self.assertEqual(list(dg_et.columns),list(krx_et.columns))
+        cols=[c for c in krx_et.columns if c!='priceSource']
+        self.assertEqual(dg_et[cols].to_dict('records'),krx_et[cols].to_dict('records'))
+        self.assertEqual(float(dg_et.loc[0,'etfUnderlyingIndexClose']),1087.961)
+        self.assertEqual(dg_et.loc[0,'etfUnderlyingIndexName'],'KEDI 엔비디아미국채30년타겟커버드콜혼합지수(TR)')
+        self.assertEqual(float(dg_et.loc[0,'etfMarketCap']),46752000000)
+        self.assertEqual(float(dg_et.loc[0,'etfNetAssetTotalAmount']),46670118569)
+        self.assertEqual(float(dg_et.loc[0,'etfListedUnits']),6400000)
+        # 0 시총·상장주식수는 기존과 같이 None으로 둔다
+        zero=p.datagokr_normalize([self.dg_stock_row(mrktTotAmt='0',lstgStCnt='0')],'KOSPI','20261217')
+        self.assertTrue(pd.isna(zero.loc[0,'marketCap']));self.assertTrue(pd.isna(zero.loc[0,'listedShares']))
+        self.assertTrue(pd.isna(zero.loc[0,'krxMarketCap']))
+    def test_datagokr_normalize_rejects_mismatches(self):
+        p=self.p
+        with self.assertRaisesRegex(p.OfficialAPIError,'요청일과 응답일 불일치'):
+            p.datagokr_normalize([self.dg_stock_row(basDt='20261216')],'KOSPI','20261217')
+        # 주식시세정보 응답에 섞인 KONEX·다른 시장 행을 그대로 받지 않는다
+        with self.assertRaisesRegex(p.OfficialAPIError,'시장 구분 불일치'):
+            p.datagokr_normalize([self.dg_stock_row(mrktCtg='KOSDAQ')],'KOSPI','20261217')
+        with self.assertRaisesRegex(p.OfficialAPIError,'시장 구분 불일치'):
+            p.datagokr_normalize([self.dg_stock_row(mrktCtg='KONEX')],'KOSPI','20261217')
+        with self.assertRaisesRegex(p.OfficialAPIError,'필수 응답 열 누락'):
+            row=self.dg_stock_row();row.pop('mrktTotAmt')
+            p.datagokr_normalize([row],'KOSPI','20261217')
+        with self.assertRaisesRegex(p.OfficialAPIError,'필수 응답 열 누락'):
+            row=self.dg_etf_row();row.pop('nPptTotAmt')
+            p.datagokr_normalize([row],'ETF','20261217')
+        with self.assertRaisesRegex(p.OfficialAPIError,'중복 응답'):
+            p.datagokr_normalize([self.dg_stock_row(),self.dg_stock_row()],'KOSPI','20261217')
+        with self.assertRaisesRegex(p.OfficialAPIError,'6자리 종목코드'):
+            p.datagokr_normalize([self.dg_stock_row(srtnCd='1234567')],'KOSPI','20261217')
+        with self.assertRaisesRegex(p.OfficialAPIError,'음수'):
+            p.datagokr_normalize([self.dg_stock_row(clpr='-1')],'KOSPI','20261217')
+    def _response(self, body, status=200):
+        class Response:
+            status_code=status
+            def json(self):return body
+            text=''
+        return Response()
+    def _body(self, items, total=None, code='00', msg='NORMAL SERVICE.'):
+        return {'response':{'header':{'resultCode':code,'resultMsg':msg},
+                'body':{'numOfRows':1000,'pageNo':1,'totalCount':len(items) if total is None else total,
+                        'items':{'item':items} if items else ''}}}
+    def test_datagokr_client_paginates_filters_and_caches(self):
+        p=self.p
+        rows=[self.dg_stock_row(srtnCd='005930',itmsNm='삼성전자'),self.dg_stock_row(srtnCd='000660',itmsNm='SK하이닉스'),self.dg_stock_row(srtnCd='035420',itmsNm='NAVER')]
+        calls=[];pages={1:rows[:2],2:rows[2:]}
+        def fake_get(url, params=None, timeout=None, allow_redirects=None):
+            calls.append((url,dict(params)))
+            return self._response(self._body(pages[params['pageNo']],total=3))
+        with tempfile.TemporaryDirectory() as d,patch.object(self.p.requests.Session,'get',side_effect=fake_get),patch.object(self.p.time,'sleep',lambda *a:None):
+            client=p.DataGoKrClient('test-key',d,budget=10000)
+            got=client.fetch('KOSPI','20261217')
+            self.assertEqual([r['srtnCd'] for r in got],['005930','000660','035420'])
+            self.assertEqual(len(calls),2)
+            url,params=calls[0]
+            self.assertEqual(url,'https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3')
+            self.assertEqual(params['mrktCls'],'KOSPI');self.assertEqual(params['basDt'],'20261217')
+            self.assertEqual(params['resultType'],'json');self.assertEqual(params['serviceKey'],'test-key')
+            self.assertEqual(params['numOfRows'],1000)
+            cache=Path(d)/'cache_datagokr'/'KOSPI'/'20261217.json'
+            self.assertTrue(cache.exists());self.assertNotIn('test-key',cache.read_text())
+            # 캐시 적중 시 네트워크를 다시 호출하지 않는다
+            self.assertEqual(len(client.fetch('KOSPI','20261217')),3);self.assertEqual(len(calls),2)
+        # ETF 응답에는 시장 구분 필터를 보내지 않는다
+        etf_calls=[]
+        def fake_etf(url, params=None, timeout=None, allow_redirects=None):
+            etf_calls.append((url,dict(params)));return self._response(self._body([self.dg_etf_row()]))
+        with tempfile.TemporaryDirectory() as d,patch.object(self.p.requests.Session,'get',side_effect=fake_etf),patch.object(self.p.time,'sleep',lambda *a:None):
+            got=p.DataGoKrClient('test-key',d).fetch('ETF','20261217')
+            self.assertEqual(got[0]['srtnCd'],'0000D0')
+            url,params=etf_calls[0]
+            self.assertEqual(url,'https://apis.data.go.kr/1160100/GetSecuritiesProductInfoService_V3/getETFPriceInfo_V3')
+            self.assertNotIn('mrktCls',params)
+    def test_datagokr_client_empty_day_error_and_budget(self):
+        p=self.p
+        with tempfile.TemporaryDirectory() as d,patch.object(self.p.requests.Session,'get',return_value=self._response(self._body([],total=0))),patch.object(self.p.time,'sleep',lambda *a:None):
+            client=p.DataGoKrClient('test-key',d)
+            self.assertEqual(client.fetch('KOSPI','20261218'),[])
+            self.assertFalse((Path(d)/'cache_datagokr'/'KOSPI'/'20261218.json').exists())
+        with tempfile.TemporaryDirectory() as d,patch.object(self.p.requests.Session,'get',return_value=self._response(self._body([],code='30',msg='SERVICE_KEY_IS_NOT_REGISTERED_ERROR'))),patch.object(self.p.time,'sleep',lambda *a:None):
+            with self.assertRaisesRegex(p.OfficialAPIError,'30.*SERVICE_KEY_IS_NOT_REGISTERED_ERROR'):
+                p.DataGoKrClient('bad-key',d).fetch('KOSPI','20261217')
+        with tempfile.TemporaryDirectory() as d,patch.object(self.p.requests.Session,'get',return_value=self._response(self._body([],total=0))),patch.object(self.p.time,'sleep',lambda *a:None):
+            client=p.DataGoKrClient('test-key',d,budget=1)
+            client.fetch('KOSPI','20261217')
+            with self.assertRaisesRegex(p.OfficialAPIError,'일일 요청 예산'):
+                client.fetch('KOSPI','20261216')
+        with self.assertRaisesRegex(p.OfficialAPIError,'DATA_GO_KR_SERVICE_KEY'):
+            p.DataGoKrClient('',d)
+    def test_provider_switch_default_and_invalid(self):
+        p=self.p
+        os.environ.pop('OFFICIAL_PRICE_PROVIDER',None)
+        self.assertEqual(p.official_provider(),'KRX_OPENAPI')
+        os.environ['OFFICIAL_PRICE_PROVIDER']='data_go_kr'
+        self.assertEqual(p.official_provider(),'DATA_GO_KR')
+        os.environ['OFFICIAL_PRICE_PROVIDER']='NOPE'
+        with self.assertRaisesRegex(p.OfficialAPIError,'OFFICIAL_PRICE_PROVIDER'):
+            p.official_provider()
+    def test_official_day_uses_datagokr_when_switched(self):
+        p=self.p
+        rows=[self.dg_stock_row(),self.dg_stock_row(srtnCd='000660',itmsNm='SK하이닉스',clpr='1224000',mrktTotAmt='865122089832000')]
+        calls=[]
+        def fake_get(url, params=None, timeout=None, allow_redirects=None):
+            calls.append(dict(params));return self._response(self._body(rows))
+        with tempfile.TemporaryDirectory() as d:
+            os.environ.update({'OFFICIAL_PRICE_PROVIDER':'DATA_GO_KR','DATA_GO_KR_SERVICE_KEY':'test-key','CLOUDTREND_STATE_ROOT':d})
+            with patch.object(p.requests.Session,'get',side_effect=fake_get),patch.object(p.time,'sleep',lambda *a:None):
+                frame=p.official_day('KOSPI','20261217')
+                self.assertEqual(sorted(frame.symbol),['000660','005930'])
+                self.assertEqual(float(frame.loc[frame.symbol=='005930','close'].iloc[0]),179000)
+                self.assertEqual(len(calls),1)
+                self.assertEqual(p._OFFICIAL_QA[-1],{'date':'2026-12-17','market':'KOSPI','rawRows':2,'usableRows':2,'status':'received'})
+                # 같은 날짜 두 번째 호출은 sqlite 캐시(_OFFICIAL_LOADED)로 끝난다
+                self.assertEqual(len(p.official_day('KOSPI','20261217')),2);self.assertEqual(len(calls),1)
+            # 기존 KRX 경로 기본값에서는 키 이름이 다르다
+            self._reset();os.environ['OFFICIAL_PRICE_PROVIDER']='KRX_OPENAPI';os.environ.pop('KRX_OPENAPI_KEY',None)
+            with self.assertRaisesRegex(p.KRXServiceUnavailable,'KRX_OPENAPI_KEY'):
+                p.official_day('KOSPI','20261217')
+    def test_official_day_datagokr_failure_is_sticky(self):
+        p=self.p
+        with tempfile.TemporaryDirectory() as d:
+            os.environ.update({'OFFICIAL_PRICE_PROVIDER':'DATA_GO_KR','DATA_GO_KR_SERVICE_KEY':'bad','CLOUDTREND_STATE_ROOT':d})
+            with patch.object(p.requests.Session,'get',return_value=self._response(self._body([],code='30',msg='SERVICE_KEY_IS_NOT_REGISTERED_ERROR'))),patch.object(p.time,'sleep',lambda *a:None):
+                with self.assertRaisesRegex(p.KRXServiceUnavailable,'30'):
+                    p.official_day('KOSPI','20261217')
+                self.assertIn('SERVICE_KEY_IS_NOT_REGISTERED_ERROR',p._OFFICIAL_FAILURE)
+                with patch.object(p.requests.Session,'get',side_effect=AssertionError('must not retry')):
+                    with self.assertRaises(p.KRXServiceUnavailable):
+                        p.official_day('KOSPI','20261216')
+    def test_publication_evidence_reports_active_provider(self):
+        import pandas as pd
+        import collector as c
+        p=self.p
+        os.environ['OFFICIAL_PRICE_PROVIDER']='DATA_GO_KR'
+        p._OFFICIAL_QA.append({'date':'2026-12-17','market':'KOSPI','rawRows':1,'usableRows':1,'status':'received'})
+        p._OFFICIAL_QA.append({'date':'2026-12-17','market':'KOSDAQ','rawRows':1,'usableRows':1,'status':'received'})
+        p._OFFICIAL_QA.append({'date':'2026-12-17','market':'ETF','rawRows':1,'usableRows':1,'status':'received'})
+        fake=type('P',(),{'official_day':staticmethod(lambda market,day:pd.DataFrame([{'close':10}])),'official_provider':staticmethod(p.official_provider),'_OFFICIAL_QA':p._OFFICIAL_QA})
+        pub=c.publication_evidence(fake,['2026-12-16','2026-12-17'],'2026-12-18T00:00:00Z')
+        self.assertEqual(pub['markets']['KOSPI']['provider'],'DATA_GO_KR')
+        self.assertEqual(pub['phase'],'FINAL')
