@@ -7,7 +7,7 @@
 ## 사용 방법
 
 1. `collectors/drive_history_v7/CloudTrend_Drive_History_Collector_v7.ipynb`를 Colab에서 연다. 기본 `DO_COLLECT=False`로 전체 실행하면 비공개 mounted Drive의 manifest와 독립 ZIP 5개를 검증한다.
-2. 실제 수집 시 Colab Secrets에 기존 `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, 승인된 `KRX_OPENAPI_KEY`를 둔다. 출력되는 Colab IP가 Toss 허용 IP인지 확인한다. `DATA_DATE`에 실제 완료 거래일을 입력하고 `DO_COLLECT=True`로 실행한다. 이 preview에서는 baseline 마지막 날짜(2026-11-05)보다 뒤의 거래일만 허용한다.
+2. 실제 수집 시 Colab Secrets에 기존 `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, 승인된 `KRX_OPENAPI_KEY`를 둔다. 출력되는 Colab IP가 Toss 허용 IP인지 확인한다. `DATA_DATE`에 실제 완료 거래일을 입력하고 `DO_COLLECT=True`로 실행한다. 이 preview에서는 baseline 마지막 날짜(2026-11-05)보다 뒤의 거래일만 허용한다. 수정주가 재계산 종목은 `REFRESH_SYMBOLS`에 명시해야 최근 120거래일 리프레시가 실행되며, 비워 두면 리프레시 없이 수집한다.
 3. 중단 시 출력된 `runId`를 `RUN_ID`에 넣고 같은 설정으로 재실행한다. 종목별 CSV·SHA256·수집 계획은 `CloudTrend/한국시장/01_원천데이터/drive_history_v7/runs/<runId>/`에 자동 저장된다. 실행 중복은 같은 run의 배타적 잠금으로 거부한다. 프로세스가 비정상 종료된 잠금은 작성자가 종료됐는지 확인 후 정리해야 한다.
 4. 정상 완료 시 마지막 셀이 Drive API로 delta ZIP을 업로드하고 다시 내려받아 hash를 검증한 다음 complete manifest를 업로드·재검증한다. `actions-inputs.json`의 세 값(run manifest ID/hash, 결과 폴더 ID)을 사용한다.
 5. PR을 main에 병합한 뒤 GitHub → Actions → **CloudTrend Drive history v7** → Run workflow. 기본 `publish_dashboard=false`로 먼저 계산을 검증한다. 명시적으로 `true`를 선택하면 검증된 결과만 게시한다. run manifest 입력을 비우면 고정 baseline만 계산한다. 결과 폴더는 반드시 지정한다.
@@ -27,7 +27,7 @@
 - 과거 52개와 새 CSV는 **분리된 순서 있는 입력 층**이다. Colab에서 과거를 concat/drop_duplicates로 병합하지 않는다. Actions에서 현행 `parseManualMarketDataWithReferences`와 frozen parser가 필드별 보강·0·공백·KRX reference 우선순위·ETF 매핑을 그대로 처리한다.
 - 전체 baseline을 유지하므로 MA60 기준으로 역사를 자르지 않는다. 현재 엔진의 MA120/120일 적격성, 수급 20일 변화, 시장 및 ETF 지표도 같은 원천을 쓴다. 요청한 겹침 구간의 수정주가 변화는 공급자·날짜·변경 필드·checkpoint hash를 기록한다.
 - 기업행사로 수정주가 계열이 새 기준으로 재계산되면, 영향을 받은 종목만 `refresh_symbols`로 지정해 최근 120거래일(엔진 최장 look-back)을 다시 수집한다. 그 120봉 창 안의 변경은 `correctionReview`(공급자 `TOSS_ADJUSTED_CANDLE`, 종목·날짜·창 길이·감사 해시)로 입증된 경우에만 완료·게시할 수 있고, 창을 벗어난 변경이나 리프레시되지 않은 종목의 변경은 기존처럼 완료를 보류한다. 이 방식은 불변 baseline을 덮어쓰지 않고 순서 있는 delta 층으로 같은 (종목, 날짜) 행을 새 기준으로 덮어써, MA120·120일 적격성·수급 20일 어떤 지표도 옛 기준과 새 기준을 한 창 안에서 섞지 않는다.
-- 같은 날짜 대량 수정이 감지되면 별도 실행을 기다리지 않고 그 종목들을 120봉 리프레시로 다시 수집하는 것이 운영 원칙이다. 수정이 100종목 이상이면 다음 정기 수집 전에 즉시 리프레시 실행을 띄운다.
+- 같은 날짜 대량 수정이 감지되면 별도 실행을 기다리지 않고 그 종목들을 120봉 리프레시로 다시 수집하는 것이 운영 원칙이다. 수정이 100종목 이상이면 다음 정기 수집 전에 즉시 리프레시 실행을 띄운다. 리프레시 판정은 계획이 아니라 실제 수집된 프레임·체크포인트 파일로 입증한다. 120봉 중 한 날짜라도 빠지거나 체크포인트 파일이 없거나 리프레시 종목이 가격 제외·수집 실패로 빠지면 `accepted=false`로 격리하고 run을 완료 처리하지 않으며, 같은 runId를 다른 리프레시 설정으로 재사용하는 것도 거부한다.
 - `provider.py`는 기존 Drive의 KR v3.3.3 bundle(SHA256 `91d4992be9a2d06916ee2e425cb43d210350eed5e73a83429dbb4d041c8b7aba`)의 검토 대상 함수들을 정적 Python 코드로 분리한 것이다. 기존 수집기 파일을 수정하지 않았다. 기존 publisher·pickle·업로드된 코드 실행을 포함하지 않는다. 응답 본문을 오류 로그에 남기지 않는다.
 - FINAL/PRELIMINARY는 기존 publication 계약을 검증하며 임의 FINAL 승격을 하지 않는다. KRX 지연은 직전 실제 거래일 공표가 확인되는 경우만 허용한다. 누락 날짜·시장 불일치·입력 충돌은 완료를 차단한다.
 - `drive-history-network.ts`는 Supabase source/screening 및 source/us-screening 요청을 보내기 전에 차단한다. DB 설정·이전 snapshot·승인된 operational-index/cache 읽기는 별도 집계한다. 계산 중 모든 Supabase 변경 요청도 차단하며 게시 직전에만 제한된 결과 경로를 연다.

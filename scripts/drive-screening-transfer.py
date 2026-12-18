@@ -186,6 +186,9 @@ def v7_manifest(raw_manifest):
             m.get("parentManifestSha256") == V7_BASELINE_SHA, "Unsupported history parent")
     require(m.get("missingSymbols") == [] and m.get("missingIndexSymbols") == [] and
             m.get("missingSymbolCount") == 0, "Unresolved coverage")
+    # A refresh that failed coverage/checkpoint checks in the collector can never be
+    # admitted here, even if a manifest claims complete/accepted.
+    require(m.get("adjustedRefreshFailures", []) == [], "Adjusted refresh coverage failed")
     corrections = m.get("correctionCount")
     require(type(corrections) is int and corrections >= 0, "Invalid correction count")
     reviewed = []
@@ -228,6 +231,11 @@ def reviewed_corrections(m, count):
     require(type(minimum) is int and minimum >= 120, "Correction review window is too short")
     windows = review.get("windowSessions")
     require(type(windows) is int and windows >= minimum, "Correction review did not cover the window")
+    # Newer collectors report the sessions actually collected, not only the requested
+    # window; when that evidence is present it must cover the whole window too.
+    coverage = review.get("coverageSessions")
+    require(coverage is None or (type(coverage) is int and coverage >= minimum),
+            "Correction review coverage is incomplete")
     symbols = review.get("symbols")
     require(isinstance(symbols, list) and symbols and len(set(symbols)) == len(symbols) and
             all(isinstance(symbol, str) and re.fullmatch(r"[0-9A-Z]{6}", symbol) for symbol in symbols),

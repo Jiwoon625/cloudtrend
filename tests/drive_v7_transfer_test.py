@@ -380,6 +380,16 @@ class AdjustedCorrectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     t.v7_manifest(json.dumps(self.manifest(**changes)).encode())
 
+    def test_refresh_failure_or_incomplete_coverage_is_not_admitted(self):
+        failed=self.manifest(adjustedRefreshFailures=[{'symbol':'005930','reason':'REFRESH_COVERAGE_INCOMPLETE'}])
+        with self.assertRaisesRegex(ValueError,'refresh coverage failed'):
+            t.v7_manifest(json.dumps(failed).encode())
+        thin=self.manifest(correctionReview=('coverageSessions',119))
+        with self.assertRaisesRegex(ValueError,'coverage is incomplete'):
+            t.v7_manifest(json.dumps(thin).encode())
+        proven=self.manifest(correctionReview=('coverageSessions',120),adjustedRefreshFailures=[])
+        self.assertEqual(t.v7_manifest(json.dumps(proven).encode())['correctionCount'],3)
+
     def test_zero_corrections_still_requires_no_review(self):
         raw, _ = fixture()
         self.assertEqual(t.v7_manifest(raw)['correctionCount'], 0)
