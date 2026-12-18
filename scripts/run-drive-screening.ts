@@ -131,9 +131,7 @@ async function previousBoundaryRows(
     : await validateSourceText(prior.text, "prior.csv");
   if (!normalized.valid) throw new Error("Previous pending source normalization failed");
   return normalized.rows
-    .filter(
-      (row) => row.date === asOfDate || (row.date < asOfDate && isKrPendingMarkerRow(row)),
-    )
+    .filter((row) => row.date === asOfDate || (row.date < asOfDate && isKrPendingMarkerRow(row)))
     .map(({ symbol, date, type, marketCap, marketCapSource }) => ({
       symbol,
       date,

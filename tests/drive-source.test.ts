@@ -421,9 +421,7 @@ test("a compacted pending part with unresolved historical pending rows is not re
   // Boundary coverage alone does not retire the source: the 2026-09-30 row still
   // carries a pending marker and the delta does not repair it, so no proof is derived
   // and the generation stays pending.
-  expect(
-    inputs[1].sourceRecord.validation_result.krPublication.supersedesPending,
-  ).toBeUndefined();
+  expect(inputs[1].sourceRecord.validation_result.krPublication.supersedesPending).toBeUndefined();
   expect(inputs).toHaveLength(2);
   expect(inputs[0].text).toContain("2026-09-30");
 });

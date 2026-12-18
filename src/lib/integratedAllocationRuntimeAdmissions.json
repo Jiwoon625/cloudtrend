@@ -65,6 +65,11 @@
       "runtimeCodeHash": "sha256:b974452446b9e0baaa6bd05d5b648bfa98fc8496cb6182b2c0150cdcd5df749a",
       "frozenCodeHash": "sha256:dffdb12c0e7b79ca68d246b0f607b83bf6d1324b90cb7a50bafea79acd2332d4",
       "reviewId": "kr-pending-boundary-supersession-v1-20261218"
+    },
+    {
+      "runtimeCodeHash": "sha256:89c58b5b3f7655cc212608bf960916ce641bd5949bd0d19fc7cb777865d7da7c",
+      "frozenCodeHash": "sha256:dffdb12c0e7b79ca68d246b0f607b83bf6d1324b90cb7a50bafea79acd2332d4",
+      "reviewId": "kr-pending-historical-guard-v1-20261218"
     }
   ]
 }
