@@ -6,6 +6,16 @@ closures from [ACE's official notice](https://www.aceetf.co.kr/cs/notice/7022):
 2026-10-29. The stated redemption payment date is 2026-10-30; it is not a
 tradeable-price date.
 
+Re-checked 2026-12-18 against the manager/KRX disclosure schedule: trading
+halt 2026-10-28, delisting 2026-10-29, redemption payment 2026-10-30, so the
+last trading day was 2026-10-27. Some price-provider pages label 2026-10-28
+(the halt / last-price date) as the delisting date; that is not the KRX
+delisting date and the registry dates above must not be shifted to match it.
+The collector exclusion list `collectors/drive_history_v7/kr_excluded_symbols.json`
+mirrors every registry symbol (including 280320) so new collection runs do not
+re-request ceased ETFs; historical rows and the research mapping are retained
+for replay.
+
 The contract does not classify arbitrary missing candles as delistings. It does
 not delete old sources, alter old models, modify the strategy, or fabricate bars.
 
