@@ -60,6 +60,11 @@
       "runtimeCodeHash": "sha256:6010730627ad80716a4b5e574996dffcd20b850315e120d5113a074d08fc95bb",
       "frozenCodeHash": "sha256:dffdb12c0e7b79ca68d246b0f607b83bf6d1324b90cb7a50bafea79acd2332d4",
       "reviewId": "kr-official-index-verification-20261106-v1"
+    },
+    {
+      "runtimeCodeHash": "sha256:b974452446b9e0baaa6bd05d5b648bfa98fc8496cb6182b2c0150cdcd5df749a",
+      "frozenCodeHash": "sha256:dffdb12c0e7b79ca68d246b0f607b83bf6d1324b90cb7a50bafea79acd2332d4",
+      "reviewId": "kr-pending-boundary-supersession-v1-20261218"
     }
   ]
 }

@@ -116,10 +116,75 @@ export async function verifyKrScreeningPublication(
   return publication;
 }
 
+/**
+ * A pending generation is proven by its boundary alone: the rows dated at its own as-of date.
+ * Those are the only rows that were unverified when it was published (KRX capitalization was
+ * not out yet); every older row keeps flowing into the ordered input merge from that source
+ * itself, and a later source only enriches the same symbol·date key instead of dropping it.
+ */
+export interface KrPendingBoundaryRow {
+  symbol: string;
+  date: string;
+  type: string;
+  marketCap: string;
+  marketCapSource?: string | undefined;
+}
+const BOUNDARY_COLUMNS = ["symbol", "date", "type", "marketCap", "marketCapSource"] as const;
+/** Registered canonical CSV names the type column `type`; raw collector parts call it `securityType`. */
+const BOUNDARY_ALIASES: Record<(typeof BOUNDARY_COLUMNS)[number], readonly string[]> = {
+  symbol: ["symbol"],
+  date: ["date"],
+  type: ["type", "securityType"],
+  marketCap: ["marketCap"],
+  marketCapSource: ["marketCapSource"],
+};
+/**
+ * Reads only the boundary rows of an already-published generation. A compacted pending part
+ * can hold more than a hundred thousand rows while its boundary is a single session, so a
+ * streaming scan keeps this proof bounded. Returns null when the text is not a delimited
+ * source that carries the needed columns, so the caller can fail closed another way.
+ */
+export function readKrPendingBoundaryRows(
+  text: string,
+  asOfDate: string,
+): KrPendingBoundaryRow[] | null {
+  let columns: Record<string, number> | null = null;
+  const rows: KrPendingBoundaryRow[] = [];
+  try {
+    visitDelimitedRows(text, (cells, index) => {
+      if (index === 0) {
+        const header = cells.map((value) => value.replace(/^\uFEFF/, "").trim());
+        const resolved: Record<string, number> = {};
+        for (const name of BOUNDARY_COLUMNS) {
+          const position = BOUNDARY_ALIASES[name]
+            .map((alias) => header.indexOf(alias))
+            .find((value) => value >= 0);
+          if (position === undefined) return;
+          resolved[name] = position;
+        }
+        columns = resolved;
+        return;
+      }
+      if (!columns) return;
+      const date = cells[columns["date"]!] ?? "";
+      if (date !== asOfDate) return;
+      rows.push({
+        symbol: cells[columns["symbol"]!] ?? "",
+        date,
+        type: cells[columns["type"]!] ?? "",
+        marketCap: cells[columns["marketCap"]!] ?? "",
+        marketCapSource: cells[columns["marketCapSource"]!] ?? "",
+      });
+    });
+  } catch {
+    return null;
+  }
+  return columns ? rows : null;
+}
 /** Only registration can derive this proof, after normalizing and verifying both byte sets. */
 export function buildKrPendingSupersessions(
-  previous: readonly { source: KrPublicationSource; rows: readonly CanonicalSourceRow[] }[],
-  incoming: readonly CanonicalSourceRow[],
+  previous: readonly { source: KrPublicationSource; rows: readonly KrPendingBoundaryRow[] }[],
+  incoming: readonly KrPendingBoundaryRow[],
   asOfDate: string,
 ) {
   // The caller binds this date to the validated incoming source. Keep this helper
@@ -135,20 +200,21 @@ export function buildKrPendingSupersessions(
   return previous.flatMap(({ source, rows }) => {
     const prior = krSourcePublication(source);
     if (prior?.phase !== "PRELIMINARY" || prior.asOfDate > asOfDate || !source.id) return [];
-    const covered = rows.every((row) => incomingRows.has(sourceRowKey(row)));
-    const targets = rows.filter(
-      (row) => row.date === prior.asOfDate && ["STOCK", "ETF"].includes(row.type),
-    );
-    const repaired =
-      targets.length > 0 &&
-      targets.every((row) => {
-        const next = incomingRows.get(sourceRowKey(row));
-        return (
-          next &&
-          Number(next.marketCap) > 0 &&
-          next["marketCapSource"] === (row.type === "ETF" ? "KRX_ETF" : "KRX_STOCK")
-        );
-      });
+    // The incoming must reproduce every boundary row of the pending generation: a symbol
+    // that was traded on that date cannot be left behind at its unverified values. A symbol
+    // with no boundary row (delisted earlier, listed later) neither needs nor blocks this.
+    const boundary = rows.filter((row) => row.date === prior.asOfDate);
+    const covered =
+      boundary.length > 0 && boundary.every((row) => incomingRows.has(sourceRowKey(row)));
+    const targets = boundary.filter((row) => ["STOCK", "ETF"].includes(row.type));
+    const repaired = targets.every((row) => {
+      const next = incomingRows.get(sourceRowKey(row));
+      return (
+        next &&
+        Number(next.marketCap) > 0 &&
+        next["marketCapSource"] === (row.type === "ETF" ? "KRX_ETF" : "KRX_STOCK")
+      );
+    });
     if (!covered || !repaired) return [];
     return [
       {
