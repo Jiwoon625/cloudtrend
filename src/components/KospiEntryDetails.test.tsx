@@ -255,10 +255,10 @@ describe("KOSPI confirmation UI", () => {
         <ScreenerView mode="STOCK" analysis={analysis} />
       </QueryClientProvider>,
     );
-    expect(html).toContain("원신호 (2)");
+    expect(html).toContain("기술 원신호 (2)");
     expect(html).toContain("확인 대기 (1)");
-    expect(html).toContain("진입 준비 (1)");
-    expect(html).toContain(">진입 준비 (1)<");
+    expect(html).toContain("운영 진입 후보 (1)");
+    expect(html).toContain(">운영 진입 후보 (1)<");
   });
 
   it("keeps pending dashboard records out of the ready list and count", () => {

@@ -156,9 +156,9 @@ describe("missing market-cap judgment presentation", () => {
     expect(html).toContain("시총 미확인 종목");
     expect(html).toContain("통과 종목");
     expect(html).not.toContain("거래정지 종목");
-    expect(html).toContain("표시 · 통과 1건 / 실격 1건 / 판단 보류 1건");
+    expect(html).toContain("표시 · 주식 통과 1건 / 실격 1건 / 판단 보류 1건");
     expect(html).toContain("판단 보류 (1)");
-    expect(html).toContain("진입 준비 (0)");
+    expect(html).toContain("운영 진입 후보 (0)");
   });
 
   it.each(["KOSPI", "KOSDAQ"] as const)(
@@ -187,9 +187,9 @@ describe("missing market-cap judgment presentation", () => {
         marketGate: { status: "NEUTRAL", metCount: 2 },
       } as AnalysisResult;
       const html = renderToStaticMarkup(<ScreenerView mode="STOCK" analysis={analysis} />);
-      expect(html).toContain("진입 준비 (0)");
+      expect(html).toContain("운영 진입 후보 (0)");
       expect(html).toContain("확인 대기 (0)");
-      expect(html).toContain("진입 준비 (0)");
+      expect(html).toContain("운영 진입 후보 (0)");
       expect(html).not.toContain("KOSPI 원시 Onset");
     },
   );
@@ -202,8 +202,8 @@ describe("missing market-cap judgment presentation", () => {
       marketGate: { status: "NEUTRAL", metCount: 2 },
     } as AnalysisResult;
     const html = renderToStaticMarkup(<ScreenerView mode="STOCK" analysis={analysis} />);
-    expect(html).toContain("진입 준비 (미확인)");
-    expect(html).not.toContain("진입 준비 (0)");
+    expect(html).toContain("운영 진입 후보 (미확인)");
+    expect(html).not.toContain("운영 진입 후보 (0)");
   });
 
   it("subordinates stored KOSPI confirmation when current eligibility is pending", () => {

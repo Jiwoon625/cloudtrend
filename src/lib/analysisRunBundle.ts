@@ -124,11 +124,17 @@ export function buildScreeningSummary(
   }
 
   const previousBySymbol = new Map(previous?.entries.map((entry) => [entry.symbol, entry]) ?? []);
+  // Grade changes use the same passed-only population as counts.gradeA/gradeB:
+  // a disqualified technical A/B must not appear as a new/dropped grade.
+  const wasPassedGradeA = (symbol: string) => {
+    const previousEntry = previousBySymbol.get(symbol);
+    return previousEntry?.hardFilterPassed === true && previousEntry.grade === "A";
+  };
   const newGradeA = snapshot.entries.filter(
-    (entry) => entry.grade === "A" && previousBySymbol.get(entry.symbol)?.grade !== "A",
+    (entry) => entry.hardFilterPassed && entry.grade === "A" && !wasPassedGradeA(entry.symbol),
   );
   const droppedAtoB = snapshot.entries.filter(
-    (entry) => previousBySymbol.get(entry.symbol)?.grade === "A" && entry.grade === "B",
+    (entry) => entry.hardFilterPassed && entry.grade === "B" && wasPassedGradeA(entry.symbol),
   );
 
   const rotation = analysis.sectorRotation?.sectors ?? [];
