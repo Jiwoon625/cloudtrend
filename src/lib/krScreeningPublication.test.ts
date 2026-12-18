@@ -279,7 +279,11 @@ describe("source-bound KR preliminary publication", () => {
     // not resent, yet it is not lost: the generation stays in the ordered merge, so only its own
     // date has to be reproduced with exact official capitalization.
     expect(
-      buildKrPendingSupersessions([{ source, rows: [history, pendingDate] }], [official, latest], finalDate),
+      buildKrPendingSupersessions(
+        [{ source, rows: [history, pendingDate] }],
+        [official, latest],
+        finalDate,
+      ),
     ).toHaveLength(1);
     expect(
       buildKrPendingSupersessions([{ source, rows: [history, pendingDate] }], [latest], finalDate),
@@ -306,9 +310,9 @@ describe("source-bound KR preliminary publication", () => {
     expect(
       buildKrPendingSupersessions([{ source, rows: [index] }], [index, indexLatest], finalDate),
     ).toHaveLength(1);
-    expect(buildKrPendingSupersessions([{ source, rows: [index] }], [indexLatest], finalDate)).toEqual(
-      [],
-    );
+    expect(
+      buildKrPendingSupersessions([{ source, rows: [index] }], [indexLatest], finalDate),
+    ).toEqual([]);
   });
   it("reads a published part's boundary rows without expanding its history", () => {
     const text = [
@@ -318,15 +322,25 @@ describe("source-bound KR preliminary publication", () => {
       "KOSPI,Index,INDEX,INDEX,2026-10-06,,,",
     ].join("\n");
     expect(readKrPendingBoundaryRows(text, "2026-10-06")).toEqual([
-      { symbol: "TEST", date: "2026-10-06", type: "STOCK", marketCap: "100", marketCapSource: "KRX_STOCK" },
+      {
+        symbol: "TEST",
+        date: "2026-10-06",
+        type: "STOCK",
+        marketCap: "100",
+        marketCapSource: "KRX_STOCK",
+      },
       { symbol: "KOSPI", date: "2026-10-06", type: "INDEX", marketCap: "", marketCapSource: "" },
     ]);
     // Raw collector parts name the type column securityType; both names bind the same proof.
     const raw = text.replace("market,type,date", "market,securityType,date");
     expect(readKrPendingBoundaryRows(raw, "2026-10-06")).toHaveLength(2);
     // Without the columns the proof needs, the caller must fall back instead of trusting a guess.
-    expect(readKrPendingBoundaryRows("symbol,date,close\nTEST,2026-10-06,100\n", "2026-10-06")).toBeNull();
-    expect(readKrPendingBoundaryRows('[{"symbol":"TEST","date":"2026-10-06"}]', "2026-10-06")).toBeNull();
+    expect(
+      readKrPendingBoundaryRows("symbol,date,close\nTEST,2026-10-06,100\n", "2026-10-06"),
+    ).toBeNull();
+    expect(
+      readKrPendingBoundaryRows('[{"symbol":"TEST","date":"2026-10-06"}]', "2026-10-06"),
+    ).toBeNull();
   });
   it("requires explicit exact evidence to supersede pending; preserves retry request identity", async () => {
     const { source } = preliminarySource();
