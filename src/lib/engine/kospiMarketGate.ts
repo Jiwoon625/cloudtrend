@@ -14,6 +14,10 @@ export interface KospiMarketGateEvidence extends Omit<MarketGate, "status"> {
   benchmarkDate: string | null;
   vkospi: number | null;
   volatilitySource: KospiVolatilitySource | null;
+  /** Actual observation date; differs from `date` only for the one-session VKOSPI lag. */
+  volatilityDate: string | null;
+  /** 0 = same session, 1 = previous session (confirmed VKOSPI publishes next business day). */
+  volatilityLagSessions: number | null;
   marketForeignNet5d: number | null;
   marketForeignDates: string[];
 }
@@ -49,6 +53,8 @@ function emptyEvidence(date: string): KospiMarketGateEvidence {
     benchmarkDate: null,
     vkospi: null,
     volatilitySource: null,
+    volatilityDate: null,
+    volatilityLagSessions: null,
     marketForeignNet5d: null,
     marketForeignDates: [],
   };
@@ -180,17 +186,58 @@ export function evaluateKospiMarketGateAtDate(
   } else if (observations.some((point) => !validDate(point.date))) {
     issues.push("INVALID_VOLATILITY_DATE");
   } else {
-    const matches = observations.filter((point) => point.date === date);
-    if (matches.length > 1) {
-      issues.push("AMBIGUOUS_VOLATILITY_DATE");
-    } else if (matches.length === 0) {
-      issues.push(
-        observations.some((point) => point.date < date)
-          ? "STALE_VOLATILITY_INPUT"
-          : "MISSING_VOLATILITY_DATE",
-      );
+    // Confirmed VKOSPI (data.go.kr) publishes after 13:00 on the next business
+    // day, so the evening evaluation legitimately holds only the previous
+    // session's observation. Accept exactly that one-session lag for the raw
+    // VKOSPI source and record the observation date; anything older is stale.
+    // A same-session realized-volatility fallback point (present only when no
+    // usable VKOSPI covers this or the previous session) is the next choice.
+    const previousSession = sessions.at(-2);
+    const exact = observations.filter((point) => point.date === date);
+    const lagged =
+      previousSession === undefined
+        ? []
+        : observations.filter(
+            (point) => point.date === previousSession && point.source === "VKOSPI",
+          );
+    const pick = (points: typeof observations) => (points.length === 1 ? points[0]! : undefined);
+    const exactVkospi = exact.filter((point) => point.source === "VKOSPI");
+    const exactFallback = exact.filter((point) => point.source !== "VKOSPI");
+    // An exact-session point with invalid provenance (e.g. mock data in a
+    // live dataset) must surface, never hide behind the lagged VKOSPI.
+    const invalidExact = exactFallback.filter(
+      (point) =>
+        !["REALIZED_VOLATILITY_KOSPI", "REALIZED_VOLATILITY_KOSPI_KOSDAQ_70_30"].includes(
+          point.source,
+        ) ||
+        (dataset.isLive && point.source === "MOCK_VKOSPI"),
+    );
+    let observation = pick(exactVkospi) ?? pick(invalidExact);
+    let lagSessions = 0;
+    if (!observation && exactVkospi.length === 0 && invalidExact.length === 0) {
+      observation = pick(lagged);
+      lagSessions = 1;
+    }
+    if (
+      !observation &&
+      exactVkospi.length === 0 &&
+      invalidExact.length === 0 &&
+      lagged.length === 0
+    ) {
+      observation = pick(exactFallback);
+      lagSessions = 0;
+    }
+    if (!observation) {
+      if (exactVkospi.length > 1 || lagged.length > 1 || exactFallback.length > 1) {
+        issues.push("AMBIGUOUS_VOLATILITY_DATE");
+      } else {
+        issues.push(
+          observations.some((point) => point.date < date)
+            ? "STALE_VOLATILITY_INPUT"
+            : "MISSING_VOLATILITY_DATE",
+        );
+      }
     } else {
-      const observation = matches[0]!;
       const sources: KospiVolatilitySource[] = [
         "VKOSPI",
         "REALIZED_VOLATILITY_KOSPI",
@@ -204,6 +251,8 @@ export function evaluateKospiMarketGateAtDate(
         issues.push("INVALID_VOLATILITY_PROVENANCE");
       } else {
         evidence.volatilitySource = observation.source;
+        evidence.volatilityDate = observation.date;
+        evidence.volatilityLagSessions = lagSessions;
         if (observation.issues?.length) issues.push(...observation.issues);
         if (!finite(observation.value)) issues.push("MISSING_OR_NONFINITE_VOLATILITY");
         else if (!observation.issues?.length) evidence.vkospi = observation.value;

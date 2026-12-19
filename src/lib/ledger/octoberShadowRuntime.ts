@@ -104,6 +104,11 @@ export const REVIEWED_RETROSPECTIVE_SOURCE_RUNTIME_HASH =
   "sha256:9738f045962175e20e34f1ffae330fd36abe1491356fd63957dababd5e15de97" as const;
 
 export const REVIEWED_SHADOW_RUNTIME_CODE_HASHES = Object.freeze([
+  // VKOSPI original collection (2026-12-19): gate accepts the previous
+  // session's confirmed VKOSPI with the observation date recorded, and the
+  // realized-volatility fallback fills only sessions the lag cannot cover.
+  // Gate threshold 30 unchanged; frozen contracts and completed artifacts stay.
+  "sha256:bc5dbf0005bd2d3cdf656d071841a029bd12737ec534afdcd0ae660d043a3f6b",
   // Independently reviewed November 6 KRX snapshot; unchanged membership and scores.
   "sha256:c76bfb242a0a5b8f55c4a96ad07a9804f40b153f23b1e33a81a26c5cdf2d315d",
   // Reviewed finite Unison v3 cohort and exact Nov 3 retrospective authority; frozen history unchanged.

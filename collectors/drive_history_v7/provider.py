@@ -48,7 +48,7 @@ IN_COLAB = "google.colab" in sys.modules
 
 import os, json, time, math, re
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
@@ -146,6 +146,13 @@ DATA_GO_KR_NUMBERS = {'mkp':'open','hipr':'high','lopr':'low','clpr':'close',
 DATA_GO_KR_ETF_NUMBERS = {'nav':'etfNav','mrktTotAmt':'etfMarketCap','nPptTotAmt':'etfNetAssetTotalAmount',
                           'stLstgCnt':'etfListedUnits','bssIdxClpr':'etfUnderlyingIndexClose'}
 DATA_GO_KR_PAGE_ROWS = 1000
+# VKOSPI 원본: 금융위원회_지수시세정보 파생상품지수 시세. 같은 DATA_GO_KR_SERVICE_KEY를 재사용한다.
+# 확정분은 기준일 다음 영업일 13시 이후 공개되므로 저녁 수집에서는 전일 행까지가 정상이다.
+DATA_GO_KR_VKOSPI_SERVICE = 'GetMarketIndexInfoService_V3/getDerivationProductMarketIndex_V3'
+VKOSPI_INDEX_NAME = '코스피 200 변동성지수'
+VKOSPI_PRICE_SOURCE = 'DATA_GO_KR_DERIVATION_INDEX'
+VKOSPI_EARLIEST_DATE = '20200101'  # 지수시세정보는 2020-01-01 이후 자료만 제공한다.
+VKOSPI_COLUMNS = ['symbol','name','market','securityType','date','open','high','low','close','priceSource']
 
 def datagokr_normalize(rows, market, day):
     result=[];seen=set()
@@ -179,6 +186,47 @@ def datagokr_normalize(rows, market, day):
             row['etfUnderlyingIndexName']=r.get('bssIdxIdxNm') or None
         result.append(row)
     return pd.DataFrame(result)
+
+def _vkospi_range(start, end):
+    days=[]
+    for value in (start,end):
+        day=str(value or '').replace('-','')
+        try: datetime.strptime(day,'%Y%m%d')
+        except ValueError: raise OfficialAPIError('VKOSPI 조회 날짜 형식 오류') from None
+        days.append(day)
+    if days[0]<VKOSPI_EARLIEST_DATE: raise OfficialAPIError('VKOSPI 조회 시작일이 2020년 이전입니다')
+    if days[1]<days[0]: raise OfficialAPIError('VKOSPI 조회 종료일이 시작일보다 빠릅니다')
+    return days[0],days[1]
+
+def datagokr_vkospi_normalize(rows, start, end):
+    """파생상품지수 응답에서 코스피 200 변동성지수 행만 VKOSPI 지수 행으로 정규화한다.
+
+    idxNm이 정확히 일치하는 행만 포함하고, 범위 밖·중복·2020년 이전·종가 비양수 행은
+    부분 자료로 넣지 않고 전체를 오류로 거부한다(호출자가 폴백 증거로 남긴다).
+    """
+    start,end=_vkospi_range(start,end)
+    result=[];seen=set()
+    for r in rows:
+        if not isinstance(r,dict): raise OfficialAPIError('행 형식 오류')
+        if str(r.get('idxNm') or '')!=VKOSPI_INDEX_NAME: continue
+        if not {'basDt','idxNm','mkp','hipr','lopr','clpr'}.issubset(r):
+            raise OfficialAPIError('공공데이터포털 VKOSPI 필수 응답 열 누락')
+        day=str(r.get('basDt','')).replace('-','')
+        try: iso=datetime.strptime(day,'%Y%m%d').strftime('%Y-%m-%d')
+        except ValueError: raise OfficialAPIError('VKOSPI basDt 형식 오류') from None
+        if day<VKOSPI_EARLIEST_DATE: raise OfficialAPIError('VKOSPI 2020년 이전 행 거부')
+        if not start<=day<=end: raise OfficialAPIError('VKOSPI basDt가 조회 범위 밖입니다')
+        if day in seen: raise OfficialAPIError('VKOSPI 날짜 중복 응답')
+        seen.add(day)
+        values={target:official_numeric(r.get(src)) for src,target in
+                {'mkp':'open','hipr':'high','lopr':'low','clpr':'close'}.items()}
+        if any(value is None for value in values.values()):
+            raise OfficialAPIError('VKOSPI OHLC 결측 응답')
+        if values['close']<=0: raise OfficialAPIError('VKOSPI 종가는 양수여야 합니다')
+        result.append({'symbol':'VKOSPI','name':VKOSPI_INDEX_NAME,'market':'INDEX',
+                       'securityType':'INDEX','date':iso,**values,'priceSource':VKOSPI_PRICE_SOURCE})
+    result.sort(key=lambda row:row['date'])
+    return pd.DataFrame(result,columns=VKOSPI_COLUMNS)
 
 class DataGoKrClient:
     """공공데이터포털 시세 V3 클라이언트. KRX OfficialClient와 같은 fetch(market, day) 계약.
@@ -233,6 +281,34 @@ class DataGoKrClient:
         # Empty days may be holidays or not yet published; never cache as success.
         if rows:official_atomic_json(cache,rows)
         return rows
+    def fetch_vkospi(self,start,end):
+        """VKOSPI 기간 조회. start/end는 YYYYMMDD 또는 YYYY-MM-DD, 양쪽 모두 포함 구간이다.
+
+        금융위원회 V3의 endBasDt는 검색값보다 작은 데이터만 반환하므로 종료일 다음 날을 보낸다.
+        응답 원천 행을 그대로 반환하고 정규화·검증은 datagokr_vkospi_normalize가 맡는다.
+        """
+        start,end=_vkospi_range(start,end)
+        cache=self.root/'cache_datagokr'/'VKOSPI'/(f'{start}_{end}.json')
+        if cache.exists() and not self.refresh:
+            rows=json.loads(cache.read_text(encoding='utf-8'));datagokr_vkospi_normalize(rows,start,end);return rows
+        url=DATA_GO_KR_BASE_URL+DATA_GO_KR_VKOSPI_SERVICE
+        end_exclusive=(datetime.strptime(end,'%Y%m%d')+timedelta(days=1)).strftime('%Y%m%d')
+        rows=[];expected=None;page=1
+        while True:
+            params={'serviceKey':self.key,'resultType':'json','numOfRows':DATA_GO_KR_PAGE_ROWS,
+                    'pageNo':page,'beginBasDt':start,'endBasDt':end_exclusive,'idxNm':VKOSPI_INDEX_NAME}
+            total,items=self._request(url,params)
+            if expected is None:expected=total
+            rows.extend(items)
+            if not items or len(rows)>=expected or page>=100:break
+            page+=1
+        if len(rows)!=expected:raise OfficialAPIError('공공데이터포털 VKOSPI 응답 건수 불일치')
+        frame=datagokr_vkospi_normalize(rows,start,end)
+        # 종료일 행이 아직 공개 전인 구간은 성공으로 캐시하지 않는다. 다음 영업일 13시 이후
+        # 같은 구간을 다시 물으면 확정 행을 받아야 하기 때문이다.
+        if len(frame) and frame['date'].max()==datetime.strptime(end,'%Y%m%d').strftime('%Y-%m-%d'):
+            official_atomic_json(cache,rows)
+        return rows
 
 # Official API adapter: shared daily requests, exact date joins, bounded disk index.
 import sqlite3
@@ -241,6 +317,7 @@ _OFFICIAL_DB = None
 _OFFICIAL_LOADED = set()
 _OFFICIAL_LOCK = threading.RLock()
 _OFFICIAL_CLIENT = None
+_VKOSPI_CLIENT = None
 _OFFICIAL_FAILURE = None
 _OFFICIAL_QA = []
 
@@ -265,6 +342,18 @@ def official_client():
         else:
             _OFFICIAL_CLIENT = OfficialClient(os.environ.get('KRX_OPENAPI_KEY'), root, budget=9000, refresh=globals().get('REFRESH_CACHE', False))
     return _OFFICIAL_CLIENT
+
+def fetch_vkospi_frame(start, end):
+    """VKOSPI 정규화 프레임. OFFICIAL_PRICE_PROVIDER와 무관하게 공공데이터포털 경로를 쓴다.
+
+    키가 없거나 수집·검증에 실패하면 OfficialAPIError를 던진다. 행을 만들지 않는 것이
+    계약이며, 폴백(실현변동성 대체)과 증거 기록은 호출자(collector·엔진)가 맡는다.
+    """
+    global _VKOSPI_CLIENT
+    if _VKOSPI_CLIENT is None:
+        root = Path(os.environ.get('CLOUDTREND_STATE_ROOT', '/content/drive/MyDrive/CloudTrend/toss_krx_integrated')) / 'official_api_v1'
+        _VKOSPI_CLIENT = DataGoKrClient(os.environ.get('DATA_GO_KR_SERVICE_KEY'), root, budget=10000, refresh=globals().get('REFRESH_CACHE', False))
+    return datagokr_vkospi_normalize(_VKOSPI_CLIENT.fetch_vkospi(start, end), start, end)
 
 def official_db():
     global _OFFICIAL_DB

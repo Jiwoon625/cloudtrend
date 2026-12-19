@@ -141,6 +141,64 @@ def publication_evidence(p, sessions, checked_at):
             'calendar':{'latestSession':latest,'previousSession':previous,'sessions':sessions,'checkedAt':checked_at,
                         'source':'TOSS_BOTH_MARKET_INDEX_CANDLES'},'markets':markets}
 
+def vkospi_checkpoint(run, first, cutoff, sessions, fetch, redact=()):
+    """Collect the VKOSPI index checkpoint beside KOSPI/KOSDAQ without gating the run.
+
+    The confirmed VKOSPI row is published after 13:00 on the next business day, so a
+    latest row on the previous session is normal (PENDING_PUBLICATION), not a failure.
+    Any collection/validation failure, a stale latest row, or a missing session inside
+    the collected span leaves no VKOSPI file and only evidence: the engine then falls
+    back to its realized-volatility proxy and labels the source itself. Partial or
+    malformed data never becomes a delta row.
+    """
+    import pandas as pd
+    evidence={'version':'vkospi-evidence-v1','status':'UNAVAILABLE',
+              'source':'DATA_GO_KR_DERIVATION_INDEX','indexName':'코스피 200 변동성지수',
+              'requestedStart':first,'requestedEnd':cutoff,'latestDate':None,'rows':0,
+              'failureReason':None}
+    file=Path(run)/'checkpoints'/'VKOSPI.csv'
+    def unavailable(reason, rows=0, latest=None):
+        evidence.update(status='UNAVAILABLE',rows=rows,latestDate=latest,failureReason=reason)
+        file.unlink(missing_ok=True)
+        return None,evidence
+    try:
+        frame=fetch(first,cutoff)
+    except Exception as exc:
+        reason=f'{type(exc).__name__}: {exc}'
+        for secret in redact:
+            if secret: reason=reason.replace(secret,'<redacted>')
+        return unavailable(reason[:300])
+    rows=0;latest=None
+    try:
+        require(frame is not None and len(frame)>0,'VKOSPI_NO_ROWS_IN_RANGE')
+        rows=len(frame)
+        require({'symbol','name','market','securityType','date','open','high','low','close','priceSource'}
+                <=set(frame.columns),'VKOSPI_FRAME_SCHEMA_INVALID')
+        dates=[str(d) for d in frame.date];latest=max(dates)
+        require(all(re.fullmatch(r'\d{4}-\d{2}-\d{2}',d) for d in dates),'VKOSPI_DATE_INVALID')
+        require(len(set(dates))==len(dates),'VKOSPI_DUPLICATE_DATE')
+        require(all(first<=d<=cutoff for d in dates),'VKOSPI_DATE_OUT_OF_RANGE')
+        require(all(str(s)=='VKOSPI' for s in frame.symbol)
+                and all(str(m)=='INDEX' for m in frame.market)
+                and all(str(t)=='INDEX' for t in frame.securityType)
+                and all(str(s)=='DATA_GO_KR_DERIVATION_INDEX' for s in frame.priceSource),
+                'VKOSPI_ROW_IDENTITY_INVALID')
+        closes=pd.to_numeric(frame.close,errors='coerce')
+        require(bool(closes.notna().all() and closes.gt(0).all()),'VKOSPI_CLOSE_NOT_POSITIVE')
+        expected=[d for d in sessions if first<=d<=latest]
+        missing=[d for d in expected if d not in set(dates)]
+        require(not missing,f"VKOSPI_MISSING_SESSIONS:{len(missing)}:{','.join(missing[:5])}")
+        require(set(dates)<=set(expected),'VKOSPI_NON_SESSION_DATE')
+        previous=sessions[-2] if len(sessions)>=2 else cutoff
+        require(latest>=previous,'VKOSPI_LATEST_BEFORE_PREVIOUS_SESSION')
+    except Exception as exc:
+        return unavailable(str(exc)[:300],rows=rows,latest=latest)
+    frame=frame.sort_values('date').copy()
+    atomic(file,frame_csv(frame))
+    evidence.update(status='EXACT_READY' if latest==cutoff else 'PENDING_PUBLICATION',
+                    latestDate=latest,rows=rows,failureReason=None)
+    return file,evidence
+
 def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(), overlap=5, parent=None,
             refresh_symbols=(), refresh_overlap=MIN_ADJUSTED_REFRESH):
     """Uses the existing approved Toss/KRX endpoints in Colab; no Supabase credential is needed.
@@ -262,13 +320,22 @@ def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(
             frame=frame.loc[frame.date.ge(first)].copy();frame['symbol']=symbol;frame['name']=symbol;frame['market']='INDEX';frame['securityType']='INDEX';frame['priceSource']='TOSS_MARKET_INDICATOR'
             flow=p.get_market_investor_flow_frame(symbol,sum(d>=first for d in sessions));frame=p.merge_on_date(frame,[flow]);frame['tradingValue']=0;frame['tradingValueSource']='NOT_APPLICABLE_INDEX';frame['investorValueSource']='TOSS_MARKET_INDICATOR_KRW'
             file=run/'checkpoints'/f'{symbol}.csv';atomic(file,frame_csv(frame));expected.append(file)
+        # VKOSPI is evidence-or-fallback, never a completeness gate: a missing key or a
+        # failed/partial collection leaves no VKOSPI delta member and the run stays
+        # complete on the engine's labelled realized-volatility proxy.
+        vkospi_file,vkospi_evidence=vkospi_checkpoint(
+            run,first,cutoff,sessions,p.fetch_vkospi_frame,
+            redact=(os.environ.get('DATA_GO_KR_SERVICE_KEY') or '',))
+        if vkospi_file is not None:expected.append(vkospi_file)
         # A checkpoint lost after collection (full temporary storage, interrupted copy) must
         # not ride along as verified coverage: drop it from the delta and from the evidence.
         present=[]
         for f in expected:
             symbol=f.stem
             if f.exists() and f.stat().st_size>0:present.append(f);continue
-            if symbol in refresh:
+            if symbol=='VKOSPI':
+                vkospi_evidence.update(status='UNAVAILABLE',failureReason='VKOSPI_CHECKPOINT_MISSING')
+            elif symbol in refresh:
                 collected_dates.pop(symbol,None)
                 if not any(x['symbol']==symbol for x in refresh_failures):
                     refresh_failures.append({'symbol':symbol,'reason':'REFRESH_CHECKPOINT_MISSING'})
@@ -301,7 +368,7 @@ def collect(baseline, manifest, root, *, cutoff, run_id=None, excluded_symbols=(
                 'adjustedRefreshFailures':refresh_failures,
                 'adjustedRefreshCoverage':{s:len(set(collected_dates[s])&set(refresh_window(next(p for p in plans if p['symbol']==s)))) for s in sorted(collected_dates)},
                 'latestKrxPublicationPending':publication['phase']=='PRELIMINARY','latestKrxPendingDate':cutoff if publication['phase']=='PRELIMINARY' else None,
-                'krxPublicationEvidence':publication,'deltaMembers':entries,
+                'krxPublicationEvidence':publication,'vkospiEvidence':vkospi_evidence,'deltaMembers':entries,
                 'files':[{'name':'delta.zip','bytes':archive.stat().st_size,'sha256':sha(archive.read_bytes())}],
                 'promotionStatus':'DISABLED_PREVIEW_NO_LATEST_POINTER'}
         atomic(run/('complete-manifest.json' if complete else 'incomplete-manifest.json'),json.dumps(result,ensure_ascii=False,indent=2).encode())

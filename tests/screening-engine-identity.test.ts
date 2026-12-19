@@ -13,11 +13,16 @@ const previous: ScreeningResultIdentity = {
   resultDigest: "4b6e1bd68a308b63efacacebdfb963ace16650c6797bcbe1cac08b6dc6d0f12a",
   asOfDate: "2026-11-09",
 };
+// The exact legacy bridge is pinned to the pre-VKOSPI engine identity.
+const legacyBridgeEngine = {
+  version: engine.version,
+  codeHash: "729a289cfbb034401aae889cc49bbcd52d7de1ab23e5b165dc65b8053189d083",
+} as const;
 const next: ScreeningResultIdentity = {
   ...previous,
   publicationId: "new-publication",
   resultDigest: "ee349d7f807c728e46a58aa48efd3501158843867370e926f36d2fce634fe95a",
-  engineIdentity: engine,
+  engineIdentity: legacyBridgeEngine,
 };
 test("exact legacy migration preserves schema and source fingerprint", () => {
   expect(() => guard(previous, next)).not.toThrow();
@@ -37,7 +42,9 @@ test("bridge cannot recur after successful migration", () => {
   expect(() => guard(next, { ...next, resultDigest: previous.resultDigest })).toThrow();
 });
 test("same known engine with changed result rejects", () => {
-  expect(() => guard({ ...previous, engineIdentity: engine }, next)).toThrow();
+  expect(() =>
+    guard({ ...previous, engineIdentity: engine }, { ...next, engineIdentity: engine }),
+  ).toThrow();
 });
 test("two distinct reviewed engines permit changed calculation", () => {
   expect(() =>
@@ -95,3 +102,12 @@ test.each([undefined, engine])(
     ).toThrow("regression guard");
   },
 );
+
+test("pre-VKOSPI engine identity transitions to the current engine", () => {
+  expect(() =>
+    guard(
+      { ...previous, publicationId: "other", engineIdentity: legacyBridgeEngine },
+      { ...next, engineIdentity: engine },
+    ),
+  ).not.toThrow();
+});

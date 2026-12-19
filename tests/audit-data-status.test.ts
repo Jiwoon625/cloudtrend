@@ -77,6 +77,27 @@ describe("data quality without screening recalculation", () => {
   });
   it("does not infer source provenance from an available legacy boolean/array", () => {
     expect(dataStatusVolatility({ asOfDate: "2026-10-09" }).source).toBe("UNCONFIRMED");
+    // Previous-session confirmed VKOSPI is reported with its observation
+    // date, matching the gate's one-session publication lag.
+    expect(
+      dataStatusVolatility({
+        asOfDate: "2026-10-09",
+        tradeDates: ["2026-10-08", "2026-10-09"],
+        vkospiObservations: [{ date: "2026-10-08", value: 20, source: "VKOSPI" }],
+      }),
+    ).toEqual({
+      source: "VKOSPI",
+      date: "2026-10-08",
+      label: "원본 VKOSPI 관측 · 2026-10-08 확정분",
+    });
+    // Two sessions old, or no calendar to prove the lag, stays unconfirmed.
+    expect(
+      dataStatusVolatility({
+        asOfDate: "2026-10-09",
+        tradeDates: ["2026-10-07", "2026-10-08", "2026-10-09"],
+        vkospiObservations: [{ date: "2026-10-07", value: 20, source: "VKOSPI" }],
+      }).source,
+    ).toBe("UNCONFIRMED");
     expect(
       dataStatusVolatility({
         asOfDate: "2026-10-09",

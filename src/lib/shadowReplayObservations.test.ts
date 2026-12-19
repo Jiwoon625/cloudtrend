@@ -973,6 +973,9 @@ describe("registered source bytes through replay execution", () => {
 
 // Exact fixture hashes reproduced against pristine source at
 // 524597bb1edcd4fd33e89de080ca91a59b96e956 before this observation-only fix.
+// Sessions/archives recaptured 2026-12-19: gate evidence gained
+// volatilityDate/volatilityLagSessions (VKOSPI original collection);
+// registry and economics are unchanged.
 it.each([false, true])(
   "preserves complete-input five-book contract outputs (restart=%s)",
   async (restart) => {
@@ -1013,13 +1016,13 @@ it.each([false, true])(
         restart
           ? {
               registry: "sha256:e7a9e50787c4737bfe4c071acac65a87935543d250b59fcceda4bbe0674009f1",
-              sessions: "sha256:f6c31ebf7679f056f70380fe7941c19a8848ae4262c528bc5504bf65616c736e",
-              archives: "sha256:d5369f23a3de6ce860309e0de23e561866067d16a047a7ca876e371616d4ad49",
+              sessions: "sha256:39255dbde340b472db6e208a87f9d2d366ae9fb6e4ec29128fa76ce99eed605d",
+              archives: "sha256:2f5866cebc8ebbaf1c470b06cfeee3d840407a2a8d572e57ceca60cae78b968a",
             }
           : {
               registry: "sha256:3bffdd36b81f05757d79eff13197de667308a9e99f58009840fb8b3b6732cbee",
-              sessions: "sha256:6e8f16aa0b06cbf5fb8fff96d6711209cc0315647a8a70082ee2f240cc29a70c",
-              archives: "sha256:631782e955cc8b30c6d19e161474ca5a4d6dfdd48fd51429ddffb4e24c55c6fb",
+              sessions: "sha256:6490cdd297d1b6cbbc67f3dd2d9c7f681777acc9168f0f3f29d9d2a8b08b4009",
+              archives: "sha256:24a065e87b99fc7c992aaeb7f9e772b1879038191cfddd28ad3db2de4403a31e",
             },
       );
     } finally {

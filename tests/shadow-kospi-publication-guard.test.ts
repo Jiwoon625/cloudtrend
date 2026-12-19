@@ -420,6 +420,8 @@ function preCutoverGate(
     incomplete: false,
     vkospi: 15,
     volatilitySource: "VKOSPI",
+    volatilityDate: date,
+    volatilityLagSessions: 0,
     marketForeignNet5d: -10,
     marketForeignDates: [date],
   };
@@ -770,6 +772,9 @@ it("preserves all five restarted KR/ETF books through14 before K4/E4 applies", a
   }
   // Captured from the identical fixture on reviewed pre-PR280 main3e2c4074;
   // current main1cbb4a31 independently produces byte-identical canonical output.
+  // 2026-12-19 VKOSPI original collection adds volatilityDate/
+  // volatilityLagSessions to gate evidence only; trades and economics above
+  // are unchanged, so the digest was recaptured with those two fields.
   const digest = createHash("sha256").update(canonicalSeriesJson(result)).digest("hex");
-  expect(digest).toBe("26557023b26c8827c7456962abd51a0590e5cf3d09698477a576f7f4ae8c4722");
+  expect(digest).toBe("9a7ecf97de50aa7f4abc2615a73f39342a8fb6eabe1bc43136fb3613acbb6326");
 });

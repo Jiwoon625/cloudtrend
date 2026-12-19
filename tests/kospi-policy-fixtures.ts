@@ -20,6 +20,8 @@ export const kospiGate = (
   incomplete: status === "UNKNOWN",
   vkospi: 15,
   volatilitySource: "VKOSPI",
+  volatilityDate: date,
+  volatilityLagSessions: 0,
   marketForeignNet5d: 10,
   marketForeignDates: [date],
 });

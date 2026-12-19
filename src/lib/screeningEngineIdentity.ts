@@ -12,6 +12,10 @@ export const currentScreeningEngineIdentity: ScreeningEngineIdentity = Object.fr
 // Reviewed historical semantic identity, from 897da85e6972c848c24c3d4d1ebf637138c8a751.
 const reviewedEngines = new Set([
   manifest.codeHash,
+  // Pre-VKOSPI-original-collection engine (2026-12-19): existing publications
+  // carrying this identity may transition to the current engine; the exact
+  // legacy bridge below stays pinned to it.
+  "729a289cfbb034401aae889cc49bbcd52d7de1ab23e5b165dc65b8053189d083",
   "0d2307099c51f1d0e3a37773651001fdbb2bd83cefcc45bb279018689e27d09b",
 ]);
 export function assertScreeningEngineIdentity(

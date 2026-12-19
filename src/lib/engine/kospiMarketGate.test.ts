@@ -156,7 +156,7 @@ describe("strict dated KOSPI market gate", () => {
     staleBenchmark.indexSeries[0]!.bars.pop();
     expect(gate(staleBenchmark).issues).toContain("STALE_KOSPI_INDEX");
     const staleVolatility = dataset();
-    staleVolatility.vkospiObservations!.pop();
+    staleVolatility.vkospiObservations!.splice(-2);
     expect(gate(staleVolatility).issues).toContain("STALE_VOLATILITY_INPUT");
     expect(gate(staleVolatility).status).toBe("UNKNOWN");
   });
@@ -413,8 +413,61 @@ describe("dated existing volatility provider", () => {
     const bars = ds.indexSeries[0]!.bars;
     const volatility = makeBars(ds.tradeDates.slice(1), 0).map((bar) => ({ ...bar, close: 17 }));
     const points = buildDatedVolatilityObservations(bars, [], volatility);
-    expect(points[0]).toEqual({ date: volatility[0]!.tradeDate, value: 17, source: "VKOSPI" });
-    expect(points).toHaveLength(99);
+    const raw = points.filter((point) => point.source === "VKOSPI");
+    expect(raw[0]).toEqual({ date: volatility[0]!.tradeDate, value: 17, source: "VKOSPI" });
+    expect(raw).toHaveLength(99);
+    // Only the first session, covered by neither same- nor previous-session
+    // VKOSPI, gets a fallback point.
+    expect(points.filter((point) => point.source !== "VKOSPI")).toHaveLength(1);
+  });
+
+  it("accepts the previous session's confirmed VKOSPI and records the lag", () => {
+    const ds = dataset();
+    ds.vkospiObservations!.pop();
+    expect(gate(ds)).toMatchObject({
+      status: "RISK_ON",
+      vkospi: 20,
+      volatilitySource: "VKOSPI",
+      volatilityDate: ds.tradeDates.at(-2),
+      volatilityLagSessions: 1,
+      issues: [],
+    });
+  });
+
+  it("prefers previous-session VKOSPI over a same-session fallback point", () => {
+    const ds = dataset();
+    ds.vkospiObservations!.pop();
+    ds.vkospiObservations!.push({
+      date: ds.asOfDate,
+      value: 45,
+      source: "REALIZED_VOLATILITY_KOSPI_KOSDAQ_70_30",
+    });
+    expect(gate(ds)).toMatchObject({
+      vkospi: 20,
+      volatilitySource: "VKOSPI",
+      volatilityLagSessions: 1,
+    });
+  });
+
+  it("falls back to realized volatility only where VKOSPI lag cannot cover", () => {
+    const ds = dataset();
+    const bars = ds.indexSeries[0]!.bars;
+    const kosdaq = makeBars(ds.tradeDates, 2);
+    // VKOSPI collection stops three sessions before the evaluation date.
+    const volatility = makeBars(ds.tradeDates.slice(0, -3), 0).map((bar) => ({
+      ...bar,
+      close: 17,
+    }));
+    ds.vkospiObservations = buildDatedVolatilityObservations(bars, kosdaq, volatility);
+    const fallbackDates = ds.vkospiObservations
+      .filter((point) => point.source !== "VKOSPI")
+      .map((point) => point.date);
+    expect(fallbackDates).toEqual([ds.tradeDates.at(-2), ds.tradeDates.at(-1)]);
+    expect(gate(ds)).toMatchObject({
+      volatilitySource: "REALIZED_VOLATILITY_KOSPI_KOSDAQ_70_30",
+      volatilityDate: ds.asOfDate,
+      volatilityLagSessions: 0,
+    });
   });
 
   it("preserves the existing 70/30 realized volatility value when exact dates align", () => {
