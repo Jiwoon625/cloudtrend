@@ -3,7 +3,7 @@ import {
   assertScreeningEngineIdentity,
   type ScreeningEngineIdentity,
 } from "../src/lib/screeningEngineIdentity";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -20,7 +20,8 @@ import { buildSnapshot } from "../src/lib/screeningSnapshot";
 import { listSourceRecords, type LoadedSourceInput } from "./source-registry-store";
 import { downloadJson, uploadJson, sha256 } from "./analysis-run-store";
 import { downloadCachePointer } from "./screening-cache-pointer";
-import { uploadScreeningJsonFile } from "./screening-json-file";
+import { uploadScreeningJsonFile, writeScreeningJson } from "./screening-json-file";
+import { validScreeningStages } from "../src/lib/screeningStages";
 import {
   preflightWebScreeningCaches,
   inputFingerprint,
@@ -236,6 +237,19 @@ export async function publishDriveResult(input: {
     stableCacheJson(dashboard.drivePublication) !== stableCacheJson(proof)
   )
     throw new Error("Drive dashboard readback mismatch");
+  // 계산 단계 summary는 게시 전에 쓰여 publication이 초기값(NOT_RUN)으로 남는다.
+  // 대시보드 게시가 확인된 지금 summary·번들 파일을 다시 써서, 아카이브 파일과
+  // 아래 latest 요약이 실제 게시 완료를 가리키게 한다. 계산 전용 실행은 이
+  // 경로를 타지 않으므로 NOT_RUN이 그대로 유지된다.
+  const pipelineStatus = (bundle.summary as { pipelineStatus?: unknown }).pipelineStatus;
+  if (validScreeningStages(pipelineStatus) && pipelineStatus.publication !== "COMPLETED") {
+    pipelineStatus.publication = "COMPLETED";
+    await writeScreeningJson(file, bundle as unknown as Record<string, unknown>);
+    await writeFile(
+      path.join(input.outputDir, "screening-summary.json"),
+      JSON.stringify(bundle.summary, null, 2),
+    );
+  }
   const resultPath = `${owner}/results/screening/${bundle.run.id}.json`;
   // 데이터 상태 요약은 게시 세대에 묶어 남긴다. 홈페이지 데이터 상태 화면이
   // 원천 CSV(수백 MB) 대신 이 객체 하나를 읽고, 세대가 다르면 CSV 경로로 내려간다.
