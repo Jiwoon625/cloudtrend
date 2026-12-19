@@ -69,6 +69,8 @@ export function kospiMarketGateDisplay(
     benchmarkDate: evidence?.benchmarkDate ?? null,
     vkospi: null,
     volatilitySource: null,
+    volatilityDate: null,
+    volatilityLagSessions: null,
     marketForeignNet5d: null,
     marketForeignDates: [],
   };
@@ -89,4 +91,15 @@ export function kospiVolatilitySourceLabel(
     default:
       return "출처 미확인";
   }
+}
+
+/** Volatility label including the observation date when it lags the gate date. */
+export function kospiVolatilityLabel(
+  evidence: import("@/lib/engine/kospiMarketGate").KospiMarketGateEvidence,
+): string {
+  const base = kospiVolatilitySourceLabel(evidence.volatilitySource);
+  if (evidence.volatilityLagSessions && evidence.volatilityDate) {
+    return `${base} · ${evidence.volatilityDate} 관측 (${evidence.volatilityLagSessions}거래일 전 확정분)`;
+  }
+  return base;
 }

@@ -19,7 +19,7 @@ import { toast } from "sonner";
 import {
   kospiMarketGateDisplay,
   kospiMarketGateLabel,
-  kospiVolatilitySourceLabel,
+  kospiVolatilityLabel,
 } from "@/components/kospiEntryPresentation";
 import { AppShell } from "@/components/AppShell";
 import { DataError } from "@/components/DataError";
@@ -435,7 +435,7 @@ function DashboardContent({
             }
           />
           <KeyValue
-            label={`변동성 (${kospiVolatilitySourceLabel(gate.volatilitySource)})`}
+            label={`변동성 (${kospiVolatilityLabel(gate)})`}
             value={
               <GateConditionValue
                 comparison={

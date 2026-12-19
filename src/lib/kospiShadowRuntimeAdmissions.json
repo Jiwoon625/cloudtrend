@@ -96,6 +96,10 @@
     {
       "runtimeCodeHash": "sha256:bd68c7f7f0a61d4b810b4378ebf17d9cc9e87758bac3c0da55aab21d37a1a666",
       "reviewId": "kr-pending-historical-guard-v1-20261218"
+    },
+    {
+      "runtimeCodeHash": "sha256:ffe09b2ad44302fd9f6716b7a9d7136df188329fd8d95cd4aa9e5dc5f4eb8e29",
+      "reviewId": "kr-vkospi-original-collection-v1-20261219"
     }
   ]
 }

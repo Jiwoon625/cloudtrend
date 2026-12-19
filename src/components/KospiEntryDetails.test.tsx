@@ -52,6 +52,8 @@ const gate = (
   benchmarkDate: date,
   vkospi: 31,
   volatilitySource: "VKOSPI",
+  volatilityDate: date,
+  volatilityLagSessions: 0,
   marketForeignNet5d: -100,
   marketForeignDates: [],
   ...changes,

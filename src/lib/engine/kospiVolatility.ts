@@ -28,7 +28,8 @@ function validCloses(bars: DailyPrice[]): boolean {
 }
 
 /**
- * Preserve the provider's actual VKOSPI / existing realized-volatility choice.
+ * Raw VKOSPI first, existing realized-volatility fallback only where the
+ * one-session publication lag cannot cover a session (see merge below).
  * The proxy's 70/30 blend is permitted only for identical dated return windows.
  * Warmup remains KOSPI-only, as in the original provider, and no new volatility
  * proxy is introduced. Missing/ambiguous contributor dates produce null evidence.
@@ -38,9 +39,6 @@ export function buildDatedVolatilityObservations(
   kosdaqBars: DailyPrice[] = [],
   vkospiBars: DailyPrice[] = [],
 ): KospiVolatilityObservation[] {
-  if (vkospiBars.length > 0) {
-    return vkospiBars.map((bar) => ({ date: bar.tradeDate, value: bar.close, source: "VKOSPI" }));
-  }
   const kospi = kospiBars.slice().sort((a, b) => a.tradeDate.localeCompare(b.tradeDate));
   const kosdaq = kosdaqBars.slice().sort((a, b) => a.tradeDate.localeCompare(b.tradeDate));
   const kospiVol = realizedVolatilitySeries(kospi.map((bar) => bar.close));
@@ -52,7 +50,7 @@ export function buildDatedVolatilityObservations(
     kosdaqByDate.set(bar.tradeDate, indices);
   });
 
-  return kospi.map((bar, index): KospiVolatilityObservation => {
+  const proxy = kospi.map((bar, index): KospiVolatilityObservation => {
     const point: KospiVolatilityObservation = {
       date: bar.tradeDate,
       value: null,
@@ -94,4 +92,30 @@ export function buildDatedVolatilityObservations(
     point.value = 0.7 * value + 0.3 * kosdaqValue;
     return point;
   });
+
+  if (vkospiBars.length === 0) return proxy;
+
+  // Raw VKOSPI is primary. Confirmed values publish after 13:00 on the next
+  // business day, so an evening evaluation normally holds the previous
+  // session's observation; the gate accepts that one-session lag and records
+  // the observation date. The realized-volatility fallback therefore fills
+  // only sessions that neither a same-session nor a previous-session usable
+  // VKOSPI covers (collection failure or a longer gap), keeping the source
+  // label distinct per point. Unusable VKOSPI rows (non-finite/non-positive
+  // close) are dropped so the fallback can cover them; duplicate VKOSPI
+  // dates are kept so the gate still reports the ambiguity.
+  const vkospi: KospiVolatilityObservation[] = vkospiBars
+    .filter((bar) => Number.isFinite(bar.close) && bar.close > 0)
+    .map((bar) => ({ date: bar.tradeDate, value: bar.close, source: "VKOSPI" as const }));
+  const vkospiCountByDate = new Map<string, number>();
+  for (const point of vkospi) {
+    vkospiCountByDate.set(point.date, (vkospiCountByDate.get(point.date) ?? 0) + 1);
+  }
+  const sessions = kospi.map((bar) => bar.tradeDate);
+  const fallback = proxy.filter((point, index) => {
+    if ((vkospiCountByDate.get(point.date) ?? 0) > 0) return false;
+    const previous = sessions[index - 1];
+    return previous === undefined || (vkospiCountByDate.get(previous) ?? 0) !== 1;
+  });
+  return [...vkospi, ...fallback].sort((a, b) => a.date.localeCompare(b.date));
 }

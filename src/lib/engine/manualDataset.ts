@@ -423,10 +423,20 @@ export function parseManualMarketData(
     kosdaq?.bars ?? [],
     vkospi?.bars ?? [],
   );
-  const volatilitySeries = vkospiObservations
-    .map((point) => point.value)
-    .filter((value): value is number => value !== null && Number.isFinite(value));
-  const volatilityIsProxy = !vkospi && volatilitySeries.length > 0;
+  // Legacy undated series: one value per date, raw VKOSPI preferred over the
+  // fallback point for the same date. Dated evidence stays in observations.
+  const volatilityByDate = new Map<string, number>();
+  for (const point of vkospiObservations) {
+    if (point.value === null || !Number.isFinite(point.value)) continue;
+    if (point.source === "VKOSPI" || !volatilityByDate.has(point.date)) {
+      volatilityByDate.set(point.date, point.value);
+    }
+  }
+  const volatilitySeries = [...volatilityByDate.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, value]) => value);
+  const volatilityIsProxy =
+    !vkospiObservations.some((point) => point.source === "VKOSPI") && volatilitySeries.length > 0;
 
   const tradeDates = kospi.bars.map((b) => b.tradeDate);
   const asOfDate = tradeDates[tradeDates.length - 1] ?? [...kospiGateDates].sort().at(-1) ?? "";
@@ -503,6 +513,10 @@ export function parseManualMarketData(
       volatilityIsProxy
         ? "VKOSPI 행이 없어 KOSPI·KOSDAQ 종가의 20일 실현변동성(연환산 %)을 대체 지표로 사용합니다."
         : "VKOSPI 행이 없고 지수 일봉도 21개 미만이라 변동성 게이트는 “데이터 없음”으로 처리됩니다.",
+    );
+  else if (vkospiObservations.some((point) => point.source !== "VKOSPI" && point.date === asOfDate))
+    warnings.push(
+      "기준일 VKOSPI 원본이 전일 확정분으로도 닿지 않아 기준일은 20일 실현변동성 대체 지표를 사용합니다(출처는 변동성 관측에 구분 기록).",
     );
 
   const stockCount = instruments.filter((i) => i.instrumentType === "STOCK").length;
