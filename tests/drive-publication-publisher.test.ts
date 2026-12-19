@@ -31,12 +31,18 @@ vi.mock("../scripts/analysis-run-store", async (original) => ({
     return { body: JSON.stringify(v) };
   }),
 }));
-vi.mock("../scripts/screening-json-file", () => ({
-  uploadScreeningJsonFile: vi.fn(async (_c, p: string) => {
-    m.files.push(p);
-    return { bytes: 1 };
-  }),
-}));
+vi.mock("../scripts/screening-json-file", async () => {
+  const { writeFile: write } = await import("node:fs/promises");
+  return {
+    uploadScreeningJsonFile: vi.fn(async (_c, p: string) => {
+      m.files.push(p);
+      return { bytes: 1 };
+    }),
+    writeScreeningJson: vi.fn(async (filePath: string, bundle: unknown) => {
+      await write(filePath, JSON.stringify(bundle));
+    }),
+  };
+});
 // The two homepage pointers are stored gzip-encoded; keep the write/read log in one place.
 vi.mock("../scripts/screening-cache-pointer", () => ({
   uploadCachePointer: vi.fn(async (_client, p: string, v: unknown) => {
@@ -103,6 +109,16 @@ async function request(phase: "PRELIMINARY" | "FINAL" = "PRELIMINARY") {
     ...(phase === "PRELIMINARY" ? { krPublication: { phase: proof.phase } } : {}),
     rows: [],
   };
+  // 계산 단계가 게시 전에 쓰는 summary 형태: publication은 초기값 NOT_RUN이다.
+  const summary = {
+    pipelineStatus: {
+      screening: "COMPLETED",
+      actualPortfolio: "DISABLED",
+      models: "DISABLED",
+      publication: "NOT_RUN",
+    },
+  };
+  await writeFile(path.join(directory, "screening-summary.json"), JSON.stringify(summary, null, 2));
   await writeFile(
     path.join(directory, "screening-bundle.json"),
     JSON.stringify({
@@ -110,7 +126,7 @@ async function request(phase: "PRELIMINARY" | "FINAL" = "PRELIMINARY") {
       result,
       config: DEFAULT_SCORING_CONFIG,
       run: { id: "synthetic-run", kind: "SCREENING" },
-      summary: {},
+      summary,
       data: { asOfDate: proof.asOfDate, sources: inputs },
       dataStatus: {
         source: { live: true, credentialsConfigured: true, fallbackReason: null },
@@ -504,4 +520,41 @@ test("authorization rejection fails before any publication write", async () => {
     }),
   ).rejects.toThrow("denied generation");
   expect(m.paths).toEqual([]);
+});
+
+test.each(["PRELIMINARY", "FINAL"] as const)(
+  "published %s result rewrites summary and bundle files to publication COMPLETED",
+  async (phase) => {
+    const { readFile } = await import("node:fs/promises");
+    await publishDriveResult(await request(phase));
+    const summaryFile = JSON.parse(
+      await readFile(path.join(directory, "screening-summary.json"), "utf8"),
+    );
+    const bundleFile = JSON.parse(
+      await readFile(path.join(directory, "screening-bundle.json"), "utf8"),
+    );
+    const latest = m.store.get(`${owner}/results/screening/latest.json`) as {
+      summary: { pipelineStatus: { publication: string } };
+    };
+    expect(summaryFile.pipelineStatus.publication).toBe("COMPLETED");
+    expect(bundleFile.summary.pipelineStatus.publication).toBe("COMPLETED");
+    expect(latest.summary.pipelineStatus.publication).toBe("COMPLETED");
+  },
+);
+
+test("blocked publication leaves summary and bundle files at NOT_RUN", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const r = await request();
+  m.store.set(`${owner}/cache/screening/latest.json`, {
+    payload: { analysis: { asOfDate: "2026-10-07" } },
+  });
+  await expect(publishDriveResult(r)).rejects.toThrow("최신");
+  const summaryFile = JSON.parse(
+    await readFile(path.join(directory, "screening-summary.json"), "utf8"),
+  );
+  const bundleFile = JSON.parse(
+    await readFile(path.join(directory, "screening-bundle.json"), "utf8"),
+  );
+  expect(summaryFile.pipelineStatus.publication).toBe("NOT_RUN");
+  expect(bundleFile.summary.pipelineStatus.publication).toBe("NOT_RUN");
 });

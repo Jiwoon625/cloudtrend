@@ -371,6 +371,9 @@ export async function runScreening(
       await completeScreeningPublication(client, options.supabaseUserId, webCache);
       pipelineStatus.publication = "COMPLETED";
     } else {
+      // 예비자료도 대시보드 캐시는 게시됐으므로 publication은 완료다.
+      // 금융 부수효과(신호 저널·확정 이력)만 건너뛴다.
+      pipelineStatus.publication = "COMPLETED";
       process.stdout.write(
         `${JSON.stringify({ krPublication, financialSideEffects: "SKIPPED" })}\n`,
       );
