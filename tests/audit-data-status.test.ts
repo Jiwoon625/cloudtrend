@@ -82,6 +82,7 @@ describe("data quality without screening recalculation", () => {
     expect(
       dataStatusVolatility({
         asOfDate: "2026-10-09",
+        tradeDates: ["2026-10-08", "2026-10-09"],
         vkospiObservations: [{ date: "2026-10-08", value: 20, source: "VKOSPI" }],
       }),
     ).toEqual({
@@ -89,6 +90,20 @@ describe("data quality without screening recalculation", () => {
       date: "2026-10-08",
       label: "원본 VKOSPI 관측 · 2026-10-08 확정분",
     });
+    // Two sessions old, or no calendar to prove the lag, stays unconfirmed.
+    expect(
+      dataStatusVolatility({
+        asOfDate: "2026-10-09",
+        tradeDates: ["2026-10-07", "2026-10-08", "2026-10-09"],
+        vkospiObservations: [{ date: "2026-10-07", value: 20, source: "VKOSPI" }],
+      }).source,
+    ).toBe("UNCONFIRMED");
+    expect(
+      dataStatusVolatility({
+        asOfDate: "2026-10-09",
+        vkospiObservations: [{ date: "2026-10-08", value: 20, source: "VKOSPI" }],
+      }).source,
+    ).toBe("UNCONFIRMED");
   });
 });
 describe("owner/revision-scoped quality summary reuse", () => {

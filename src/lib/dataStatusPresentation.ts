@@ -10,7 +10,7 @@ export const dataStatusStrategyVersion = (date: string) =>
 
 export function dataStatusVolatility(
   dataset: Pick<MarketDataset, "asOfDate" | "vkospiObservations"> &
-    Partial<Pick<MarketDataset, "isLive">>,
+    Partial<Pick<MarketDataset, "isLive" | "tradeDates" | "kospiGateDates">>,
 ) {
   const observations = dataset.vkospiObservations ?? [];
   const exact = observations.filter((r) => r.date === dataset.asOfDate);
@@ -19,14 +19,18 @@ export function dataStatusVolatility(
   // day, so the evening dataset holds the previous session), then a
   // same-session realized-volatility fallback point.
   const exactVkospi = exact.filter((r) => r.source === "VKOSPI");
-  const earlierVkospi = observations
-    .filter((r) => r.source === "VKOSPI" && r.date < dataset.asOfDate)
-    .sort((a, b) => a.date.localeCompare(b.date));
-  const latestEarlier = earlierVkospi.at(-1);
-  const lagged =
-    latestEarlier && earlierVkospi.filter((r) => r.date === latestEarlier.date).length === 1
-      ? latestEarlier
-      : undefined;
+  // The lag is one trading session, proven by the dataset calendar; without
+  // a calendar an earlier observation is not assumed to be the previous
+  // session, however recent it looks.
+  const calendar = (dataset.kospiGateDates ?? dataset.tradeDates ?? [])
+    .filter((day) => day <= dataset.asOfDate)
+    .sort();
+  const previousSession = calendar.at(-1) === dataset.asOfDate ? calendar.at(-2) : undefined;
+  const laggedMatches =
+    previousSession === undefined
+      ? []
+      : observations.filter((r) => r.source === "VKOSPI" && r.date === previousSession);
+  const lagged = laggedMatches.length === 1 ? laggedMatches[0] : undefined;
   const exactFallback = exact.filter((r) => r.source !== "VKOSPI");
   const observation =
     exactVkospi.length === 1
