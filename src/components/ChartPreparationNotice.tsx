@@ -2,7 +2,11 @@ import { useInstrumentChartOwner } from "@/lib/instrumentChartCache";
 import { useQuery } from "@tanstack/react-query";
 import { supabase, userId } from "@/lib/cloud";
 import { getChartPreparationStatusServer } from "@/lib/instrumentCharts.functions";
-import { chartPreparationLabel, type ChartPreparationStatus } from "@/lib/chartPreparation";
+import {
+  chartPreparationLabel,
+  chartPreparationPollIntervalMs,
+  type ChartPreparationStatus,
+} from "@/lib/chartPreparation";
 import type { ChartIdentity } from "@/lib/instrumentChartContract";
 
 export function ChartPreparationNotice({ identity }: { identity: ChartIdentity }) {
@@ -21,11 +25,14 @@ export function ChartPreparationNotice({ identity }: { identity: ChartIdentity }
       if (owner !== (await userId())) throw new Error("로그인 계정이 변경됐습니다.");
       return status as ChartPreparationStatus;
     },
-    staleTime: 15_000,
+    staleTime: 45_000,
     gcTime: 0,
     retry: false,
     refetchInterval: (query) =>
-      query.state.data?.status === "COMPLETED_VERIFIED" ? false : 30_000,
+      chartPreparationPollIntervalMs(
+        query.state.data?.status,
+        query.state.dataUpdateCount + query.state.errorUpdateCount,
+      ),
   });
   const status = query.isError ? "UNKNOWN" : (query.data?.status ?? "UNKNOWN");
   return (

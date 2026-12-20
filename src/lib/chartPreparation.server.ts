@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { chartPreparationPath, type ChartPreparationStatus } from "./chartPreparation";
 import { chartReadyPath, type ChartIdentity } from "./instrumentChartContract";
 import {
+  createChartBundleReuse,
   readChartBundle,
   warmRecentCharts,
   type ChartContext,
@@ -62,6 +63,10 @@ export async function prepareVerifiedCharts(
     delaysMs: STORAGE_VERIFY_READ_RETRY_DELAYS_MS,
   };
   let recent = false;
+  const expected = {
+    stocks: ctx.analysis.rows.filter((row) => row.instrument.instrumentType !== "ETF").length,
+    etfs: ctx.analysis.rows.filter((row) => row.instrument.instrumentType === "ETF").length,
+  };
   const save = (status: ChartPreparationStatus["status"], full = false) =>
     writeChartPreparationStatus(client, uid, {
       version: "chart-preparation-v1",
@@ -71,19 +76,24 @@ export async function prepareVerifiedCharts(
       recent,
       full,
       updatedAt: new Date().toISOString(),
+      expected,
     });
+  // One reuse scope for the whole publication: recent buckets prepared here are
+  // verified from memory instead of being downloaded again per symbol.
+  const reuse = createChartBundleReuse();
   try {
     const includeStocks = options.includeStocks !== false;
     logStage("chart-verification-started", { includeStocks });
     await options.assertCurrent?.();
     await save("PREPARING");
-    await warmRecentCharts(client, uid, identity, ctx, budget);
+    await warmRecentCharts(client, uid, identity, ctx, budget, reuse);
     recent = true;
     logStage("recent-charts-verified");
     await save("PREPARING");
     const coverage = await warmFullInstrumentCharts(client, uid, identity, ctx, {
       includeStocks,
       readOptions: budget,
+      reuse,
       progress: async (completed, total) => {
         if (completed === total || completed % 64 === 0)
           logStage("full-history-charts-progress", { completed, total });
@@ -112,6 +122,89 @@ export async function prepareVerifiedCharts(
 }
 
 /** Status is independent of screening scores/digests and scoped to the current owner/revision. */
+function statusState(
+  identity: ChartIdentity,
+  status: ChartPreparationStatus["status"],
+  recent = false,
+  full = false,
+): ChartPreparationStatus {
+  return {
+    version: "chart-preparation-v1",
+    inputFingerprint: identity.inputFingerprint,
+    resultDigest: identity.resultDigest,
+    status,
+    recent,
+    full,
+  };
+}
+
+type SavedStatus =
+  { kind: "saved"; status: ChartPreparationStatus } | { kind: "missing" } | { kind: "unknown" };
+
+async function readSavedStatus(
+  client: SupabaseClient,
+  uid: string,
+  identity: ChartIdentity,
+  budget: StorageReadRetryOptions,
+): Promise<SavedStatus> {
+  const response = await downloadStorageObject(
+    client,
+    "cloudtrend-data",
+    `${uid}/${chartPreparationPath(identity)}`,
+    { ...budget, fresh: true },
+  );
+  if (response.status === "failed") return { kind: "unknown" };
+  if (response.status === "missing") return { kind: "missing" };
+  const saved = JSON.parse(
+    gunzipSync(new Uint8Array(await response.data.arrayBuffer())).toString(),
+  ) as Record<string, ChartPreparationStatus>;
+  const status = saved?.["status"];
+  if (
+    !status ||
+    status.version !== "chart-preparation-v1" ||
+    status.inputFingerprint !== identity.inputFingerprint ||
+    status.resultDigest !== identity.resultDigest ||
+    !["PREPARING", "INCOMPLETE", "COMPLETED_VERIFIED"].includes(status.status)
+  )
+    return { kind: "unknown" };
+  return { kind: "saved", status };
+}
+
+async function verifyStatusMarkers(
+  client: SupabaseClient,
+  uid: string,
+  identity: ChartIdentity,
+  expected: { stocks: number; etfs: number },
+  budget: StorageReadRetryOptions,
+): Promise<ChartPreparationStatus> {
+  // Older releases have only readiness markers. Never interpret a missing marker/read error as ready.
+  const markers = await Promise.all(
+    (["scored", "etf"] as const).map(async (kind) => {
+      const recent = await readChartBundle<{ buckets: number }>(
+        client,
+        uid,
+        chartReadyPath(identity, kind),
+        budget,
+      );
+      const full = await readChartBundle<{ symbols: number; readbackVerified: boolean }>(
+        client,
+        uid,
+        chartReadyPath(identity, kind).replace("-ready", "-all-ready"),
+        budget,
+      );
+      return {
+        recent: typeof recent?.["ready"]?.buckets === "number" && recent["ready"].buckets >= 0,
+        full:
+          full?.["ready"]?.readbackVerified === true &&
+          full["ready"].symbols === (kind === "etf" ? expected.etfs : expected.stocks),
+      };
+    }),
+  );
+  const recent = markers.every((x) => x.recent),
+    full = markers.every((x) => x.full);
+  return statusState(identity, recent && full ? "COMPLETED_VERIFIED" : "PREPARING", recent, full);
+}
+
 export async function readChartPreparationStatus(
   client: SupabaseClient,
   uid: string,
@@ -119,70 +212,47 @@ export async function readChartPreparationStatus(
   expected: { stocks: number; etfs: number },
   budget: StorageReadRetryOptions = storageReadBudget(),
 ): Promise<ChartPreparationStatus> {
-  const state = (
-    status: ChartPreparationStatus["status"],
-    recent = false,
-    full = false,
-  ): ChartPreparationStatus => ({
-    version: "chart-preparation-v1",
-    inputFingerprint: identity.inputFingerprint,
-    resultDigest: identity.resultDigest,
-    status,
-    recent,
-    full,
-  });
   try {
-    const response = await downloadStorageObject(
-      client,
-      "cloudtrend-data",
-      `${uid}/${chartPreparationPath(identity)}`,
-      { ...budget, fresh: true },
-    );
-    if (response.status === "failed") return state("UNKNOWN");
-    const saved =
-      response.status === "missing"
-        ? null
-        : (JSON.parse(
-            gunzipSync(new Uint8Array(await response.data.arrayBuffer())).toString(),
-          ) as Record<string, ChartPreparationStatus>);
-    const status = saved?.["status"];
-    if (
-      saved &&
-      (!status ||
-        status.version !== "chart-preparation-v1" ||
-        status.inputFingerprint !== identity.inputFingerprint ||
-        status.resultDigest !== identity.resultDigest ||
-        !["PREPARING", "INCOMPLETE", "COMPLETED_VERIFIED"].includes(status.status))
-    )
-      return state("UNKNOWN");
-    if (status && status.status !== "COMPLETED_VERIFIED") return state(status.status);
-    // Older releases have only readiness markers. Never interpret a missing marker/read error as ready.
-    const markers = await Promise.all(
-      (["scored", "etf"] as const).map(async (kind) => {
-        const recent = await readChartBundle<{ buckets: number }>(
-          client,
-          uid,
-          chartReadyPath(identity, kind),
-          budget,
-        );
-        const full = await readChartBundle<{ symbols: number; readbackVerified: boolean }>(
-          client,
-          uid,
-          chartReadyPath(identity, kind).replace("-ready", "-all-ready"),
-          budget,
-        );
-        return {
-          recent: typeof recent?.["ready"]?.buckets === "number" && recent["ready"].buckets >= 0,
-          full:
-            full?.["ready"]?.readbackVerified === true &&
-            full["ready"].symbols === (kind === "etf" ? expected.etfs : expected.stocks),
-        };
-      }),
-    );
-    const recent = markers.every((x) => x.recent),
-      full = markers.every((x) => x.full);
-    return state(recent && full ? "COMPLETED_VERIFIED" : "PREPARING", recent, full);
+    const saved = await readSavedStatus(client, uid, identity, budget);
+    if (saved.kind === "unknown") return statusState(identity, "UNKNOWN");
+    if (saved.kind === "saved" && saved.status.status !== "COMPLETED_VERIFIED")
+      return statusState(identity, saved.status.status);
+    return await verifyStatusMarkers(client, uid, identity, expected, budget);
   } catch {
-    return state("UNKNOWN");
+    return statusState(identity, "UNKNOWN");
+  }
+}
+
+/**
+ * Polling path: reads only the small status object (and tiny readiness markers
+ * once it claims completion). It never downloads the screening pointer.
+ * Returns null when the caller must fall back to the full session check:
+ * no status object yet (older publication) or a completed status written
+ * before expected counts were stored with it.
+ */
+export async function readChartPreparationStatusLightweight(
+  client: SupabaseClient,
+  uid: string,
+  identity: ChartIdentity,
+  budget: StorageReadRetryOptions = storageReadBudget(),
+): Promise<ChartPreparationStatus | null> {
+  try {
+    const saved = await readSavedStatus(client, uid, identity, budget);
+    if (saved.kind === "unknown") return statusState(identity, "UNKNOWN");
+    if (saved.kind === "missing") return null;
+    if (saved.status.status !== "COMPLETED_VERIFIED")
+      return statusState(identity, saved.status.status);
+    const expected = saved.status.expected;
+    if (
+      !expected ||
+      !Number.isInteger(expected.stocks) ||
+      !Number.isInteger(expected.etfs) ||
+      expected.stocks < 0 ||
+      expected.etfs < 0
+    )
+      return null;
+    return await verifyStatusMarkers(client, uid, identity, expected, budget);
+  } catch {
+    return statusState(identity, "UNKNOWN");
   }
 }

@@ -119,12 +119,44 @@ export type PreparedChart = ReturnType<typeof scoredChart>;
 export type PriceChart = ReturnType<typeof priceChart>;
 export type EtfPriceChart = ReturnType<typeof etfObservedPriceChart>;
 export type ChartBundle = PreparedChart | PriceChart | EtfPriceChart | EtfInstrumentChartBundle;
-export async function readChartBundle<T>(
+
+/** Content identity of a stored bundle, captured from the exact bytes read or
+ * written so readback can be verified against storage metadata (eTag/size)
+ * instead of downloading the whole object again. */
+export interface ChartBundleMeta {
+  md5: string;
+  byteLength: number;
+  source: "stored" | "written";
+}
+/**
+ * Reuse scope for one publication/verification run.
+ * - `recent` keeps parsed 120-day bucket bundles: 64 buckets shared by every
+ *   symbol, so each bucket is downloaded at most once per run instead of once
+ *   per symbol in it.
+ * - `meta` keeps only hashes/sizes for full-history bundles, never the parsed
+ *   history itself, so memory stays bounded.
+ */
+export interface ChartBundleReuse {
+  recent: Map<string, Promise<Record<string, ChartBundle> | null>>;
+  meta: Map<string, ChartBundleMeta>;
+}
+export function createChartBundleReuse(): ChartBundleReuse {
+  return { recent: new Map(), meta: new Map() };
+}
+function bundleMeta(bytes: Uint8Array, source: ChartBundleMeta["source"]): ChartBundleMeta {
+  return {
+    md5: createHash("md5").update(bytes).digest("hex"),
+    byteLength: bytes.byteLength,
+    source,
+  };
+}
+
+async function readChartBundleRaw<T>(
   client: SupabaseClient,
   uid: string,
   path: string,
   retryOptions?: StorageReadRetryOptions,
-): Promise<Record<string, T> | null> {
+): Promise<{ bundle: Record<string, T> | null; meta?: ChartBundleMeta }> {
   const objectPath = `${uid}/${path}`;
   // A missing bundle still means "regenerate" (null); a transient storage failure is
   // retried inside the reader so one flaky 403 cannot fail the whole screening run.
@@ -146,26 +178,95 @@ export async function readChartBundle<T>(
         attempts: outcome.attempts,
       }),
     );
-  if (outcome.status === "missing") return null;
+  if (outcome.status === "missing") return { bundle: null };
   if (outcome.status === "failed")
     throw new Error(
       `차트 캐시 읽기 실패: ${outcome.error.message?.trim() || "<none>"} (${outcome.attempts}회 시도)`,
     );
+  const bytes = new Uint8Array(await outcome.data.arrayBuffer());
   try {
-    return JSON.parse(
-      gunzipSync(new Uint8Array(await outcome.data.arrayBuffer())).toString(),
-    ) as Record<string, T>;
+    return {
+      bundle: JSON.parse(gunzipSync(bytes).toString()) as Record<string, T>,
+      meta: bundleMeta(bytes, "stored"),
+    };
   } catch (error) {
     console.warn("손상된 차트 캐시를 다시 생성합니다.", error);
-    return null;
+    return { bundle: null };
   }
+}
+
+export async function readChartBundle<T>(
+  client: SupabaseClient,
+  uid: string,
+  path: string,
+  retryOptions?: StorageReadRetryOptions,
+): Promise<Record<string, T> | null> {
+  return (await readChartBundleRaw<T>(client, uid, path, retryOptions)).bundle;
+}
+
+/**
+ * Verify a stored bundle without downloading it when storage metadata proves
+ * the exact bytes: eTag must equal the MD5 of the bytes we read/wrote and the
+ * size must match. Any doubt (no info API, metadata error, eTag in another
+ * format, mismatch) falls back to the full download comparison, so
+ * verification accuracy never depends on metadata being available.
+ * Returns the bundle to validate: the in-memory copy when metadata proves it
+ * identical, otherwise the downloaded copy (null when missing).
+ */
+export async function readStoredChartBundleVerified(
+  client: SupabaseClient,
+  uid: string,
+  path: string,
+  meta: ChartBundleMeta | undefined,
+  inMemory: Record<string, ChartBundle>,
+  retryOptions?: StorageReadRetryOptions,
+): Promise<Record<string, ChartBundle> | null> {
+  if (meta) {
+    try {
+      const api = client.storage.from(BUCKET) as unknown as {
+        info?: (objectPath: string) => Promise<{
+          data: { metadata?: Record<string, unknown> } | null;
+          error: unknown;
+        }>;
+      };
+      if (typeof api.info === "function") {
+        // Bound the metadata probe by the same read budget; a stalled probe
+        // must fall back to the download check instead of blocking forever.
+        const remaining =
+          retryOptions?.deadlineMs !== undefined
+            ? retryOptions.deadlineMs - Date.now()
+            : Number.POSITIVE_INFINITY;
+        const timeoutMs = Math.min(retryOptions?.timeoutMs ?? 20_000, remaining);
+        if (timeoutMs <= 0) throw new Error("metadata probe budget exhausted");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const { data, error } = await Promise.race([
+          api.info(`${uid}/${path}`),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("metadata probe timed out")), timeoutMs);
+          }),
+        ]).finally(() => clearTimeout(timer));
+        const metadata = !error ? data?.metadata : undefined;
+        const etag = String(metadata?.["eTag"] ?? metadata?.["etag"] ?? "")
+          .replace(/^"|"$/g, "")
+          .toLowerCase();
+        const size = Number(
+          metadata?.["size"] ?? metadata?.["contentLength"] ?? metadata?.["content-length"],
+        );
+        if (etag === meta.md5 && (!Number.isFinite(size) || size === meta.byteLength))
+          return inMemory;
+      }
+    } catch {
+      // Metadata is an optimisation only; fall through to the download check.
+    }
+  }
+  return readChartBundle<ChartBundle>(client, uid, path, retryOptions);
 }
 async function writeBundle(
   client: SupabaseClient,
   uid: string,
   path: string,
   bundle: Record<string, unknown>,
-) {
+): Promise<ChartBundleMeta> {
   const bytes = gzipSync(JSON.stringify(bundle));
   const objectPath = `${uid}/${path}`;
   try {
@@ -187,6 +288,7 @@ async function writeBundle(
       `차트 캐시 저장 실패: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  return bundleMeta(bytes, "written");
 }
 export async function publishRecentPrices(
   client: SupabaseClient,
@@ -227,6 +329,7 @@ export async function prepareChartBucket(
   allowUncached = false,
   cacheAlreadyChecked = false,
   readOptions?: StorageReadRetryOptions,
+  reuse?: ChartBundleReuse,
 ) {
   const path = chartPath(identity, symbol, range, kind);
   // Keep strict warmup writes separate from best-effort on-demand writes.
@@ -248,9 +351,32 @@ export async function prepareChartBucket(
             .filter((r) => !kind.startsWith("etf") || r.instrument.instrumentType === "ETF")
             .map((r) => r.instrument.symbol)
             .filter((s) => chartPath(identity, s, range, kind) === path);
-    const existing = cacheAlreadyChecked
-      ? null
-      : await readChartBundle<ChartBundle>(client, uid, path, readOptions);
+    let existing: Record<string, ChartBundle> | null = null;
+    if (!cacheAlreadyChecked) {
+      if (range === "120" && reuse) {
+        // Register the in-flight read before awaiting so parallel symbols in
+        // the same bucket share one download; a failed read is not cached.
+        let pending = reuse.recent.get(path);
+        if (!pending) {
+          pending = readChartBundleRaw<ChartBundle>(client, uid, path, readOptions).then(
+            (raw) => {
+              if (raw.meta) reuse.meta.set(path, raw.meta);
+              return raw.bundle;
+            },
+            (error: unknown) => {
+              reuse.recent.delete(path);
+              throw error;
+            },
+          );
+          reuse.recent.set(path, pending);
+        }
+        existing = await pending;
+      } else {
+        const raw = await readChartBundleRaw<ChartBundle>(client, uid, path, readOptions);
+        existing = raw.bundle;
+        if (raw.meta) reuse?.meta.set(path, raw.meta);
+      }
+    }
     // A partial legacy/corrupt bundle must not satisfy a coalesced request for another symbol.
     if (existing?.[symbol] && symbols.every((s) => existing[s])) return existing;
     const bundle: Record<string, ChartBundle> = {};
@@ -267,7 +393,24 @@ export async function prepareChartBucket(
       }
     }
     try {
-      await writeBundle(client, uid, path, bundle);
+      const meta = await writeBundle(client, uid, path, bundle);
+      reuse?.meta.set(path, meta);
+      if (range === "120" && reuse) {
+        // A newly written bucket is verified once (metadata, or download on
+        // any doubt) before other symbols reuse it from memory; otherwise a
+        // stored-but-wrong bucket would pass the recent/full overlap check.
+        const stored = await readStoredChartBundleVerified(
+          client,
+          uid,
+          path,
+          meta,
+          bundle,
+          readOptions,
+        );
+        if (!stored || stableCacheJson(stored) !== stableCacheJson(bundle))
+          throw new Error("최근 차트 버킷 readback이 다릅니다.");
+        reuse.recent.set(path, Promise.resolve(bundle));
+      }
     } catch (error) {
       if (!allowUncached) throw error;
       console.warn("차트 저장 실패: 계산 결과를 먼저 반환합니다.", error);
@@ -282,11 +425,12 @@ export async function warmRecentCharts(
   identity: ChartIdentity,
   ctx: ChartContext,
   readOptions?: StorageReadRetryOptions,
+  reuse?: ChartBundleReuse,
 ) {
   const readyPath = chartReadyPath(identity, "scored");
   const prior = await readChartBundle<{ buckets: number }>(client, uid, readyPath, readOptions);
   if (prior?.["ready"]) {
-    await warmRecentEtfCharts(client, uid, identity, ctx, readOptions);
+    await warmRecentEtfCharts(client, uid, identity, ctx, readOptions, reuse);
     return prior["ready"];
   }
   await publishRecentPrices(
@@ -319,6 +463,7 @@ export async function warmRecentCharts(
             false,
             false,
             readOptions,
+            reuse,
           ),
         ),
     );
@@ -327,7 +472,7 @@ export async function warmRecentCharts(
   }
   const result = { buckets: representatives.size };
   await writeBundle(client, uid, readyPath, { ready: result });
-  await warmRecentEtfCharts(client, uid, identity, ctx, readOptions);
+  await warmRecentEtfCharts(client, uid, identity, ctx, readOptions, reuse);
   return result;
 }
 
@@ -342,6 +487,7 @@ export async function warmRecentEtfCharts(
   identity: ChartIdentity,
   ctx: ChartContext,
   readOptions?: StorageReadRetryOptions,
+  reuse?: ChartBundleReuse,
 ) {
   const readyPath = chartReadyPath(identity, "etf");
   if (await readChartBundle(client, uid, readyPath, readOptions)) return;
@@ -373,6 +519,7 @@ export async function warmRecentEtfCharts(
               false,
               false,
               readOptions,
+              reuse,
             ),
           ),
       );
@@ -402,6 +549,7 @@ export async function warmRecentEtfCharts(
           false,
           false,
           readOptions,
+          reuse,
         ),
       ),
     );

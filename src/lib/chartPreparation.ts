@@ -7,6 +7,24 @@ export interface ChartPreparationStatus extends ChartIdentity {
   recent: boolean;
   full: boolean;
   updatedAt?: string;
+  /** Marker verification counts, stored with the status so polling never needs
+   * to download the full screening pointer just to count rows. */
+  expected?: { stocks: number; etfs: number };
+}
+
+/** Status polling cadence. Each poll is a small status object read, but an
+ * abandoned tab must not poll forever: stop on terminal states and cap the
+ * number of polls (30 x 60s = 30 minutes, then a manual refresh rechecks).
+ * Failed fetches count toward the cap too. */
+export const CHART_PREPARATION_POLL_MS = 60_000;
+export const CHART_PREPARATION_MAX_POLLS = 30;
+export function chartPreparationPollIntervalMs(
+  status: ChartPreparationState | undefined,
+  fetchCount: number,
+): number | false {
+  if (status === "COMPLETED_VERIFIED" || status === "INCOMPLETE") return false;
+  if (fetchCount >= CHART_PREPARATION_MAX_POLLS) return false;
+  return CHART_PREPARATION_POLL_MS;
 }
 export function chartPreparationPath(identity: ChartIdentity) {
   return chartReadyPath(identity, "scored").replace(

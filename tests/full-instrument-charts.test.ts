@@ -1,6 +1,11 @@
 import { expect, test, vi } from "vitest";
 import { warmFullInstrumentCharts } from "../src/lib/fullInstrumentCharts.server";
-import { warmRecentEtfCharts } from "../src/lib/instrumentChartStore.server";
+import {
+  createChartBundleReuse,
+  prepareChartBucket,
+  warmRecentEtfCharts,
+} from "../src/lib/instrumentChartStore.server";
+import { createHash } from "node:crypto";
 import { runFullMarketAnalysis } from "../src/lib/engine/fullMarketAnalysis";
 import { DEFAULT_SCORING_CONFIG } from "../src/lib/engine/scoring";
 import { createEtfChartFixture } from "./fixtures/etf-chart-fixture";
@@ -84,4 +89,124 @@ test("failed full-history storage readback never receives a completion marker", 
     "readback is missing",
   );
   expect([...files.keys()].some((key) => key.endsWith("etf-all-ready.json.gz"))).toBe(false);
+});
+
+test("readback verifies stored bytes by metadata instead of downloading full history again", async () => {
+  const { ctx, files, upload, download } = fixture();
+  const info = vi.fn(async (key: string) => {
+    const bytes = files.get(key);
+    return bytes
+      ? {
+          data: {
+            metadata: {
+              eTag: `"${createHash("md5").update(bytes).digest("hex")}"`,
+              size: bytes.byteLength,
+            },
+          },
+          error: null,
+        }
+      : { data: null, error: { statusCode: "404", message: "Object not found" } };
+  });
+  const client = {
+    storage: { from: () => ({ upload, download, info }) },
+  } as unknown as Parameters<typeof warmFullInstrumentCharts>[0];
+  await warmRecentEtfCharts(client, "owner", identity, ctx);
+  const coverage = await warmFullInstrumentCharts(client, "owner", identity, ctx);
+  expect(coverage).toHaveLength(1);
+  const fullPath = `owner/${chartPath(identity, "360750", "all", "etf")}`;
+  const fullPricesPath = `owner/${chartPath(identity, "360750", "all", "etf-prices")}`;
+  // One initial miss download each; readback used metadata, not a re-download.
+  expect(download.mock.calls.filter(([key]) => key === fullPath)).toHaveLength(1);
+  expect(download.mock.calls.filter(([key]) => key === fullPricesPath)).toHaveLength(1);
+  expect(info.mock.calls.filter(([key]) => key === fullPath)).toHaveLength(1);
+});
+
+test("metadata mismatch falls back to the download readback comparison", async () => {
+  const { ctx, files, upload, download } = fixture();
+  const info = vi.fn(async () => ({
+    data: { metadata: { eTag: '"00000000000000000000000000000000"', size: 1 } },
+    error: null,
+  }));
+  const client = {
+    storage: { from: () => ({ upload, download, info }) },
+  } as unknown as Parameters<typeof warmFullInstrumentCharts>[0];
+  await warmRecentEtfCharts(client, "owner", identity, ctx);
+  const coverage = await warmFullInstrumentCharts(client, "owner", identity, ctx);
+  expect(coverage).toHaveLength(1);
+  const fullPath = `owner/${chartPath(identity, "360750", "all", "etf")}`;
+  expect(files.has(fullPath)).toBe(true);
+  // Initial miss + fallback readback download.
+  expect(download.mock.calls.filter(([key]) => key === fullPath)).toHaveLength(2);
+});
+
+test("recent bucket bundles are downloaded once per reuse scope, not per symbol", async () => {
+  const { ctx, client, download } = fixture();
+  const reuse = createChartBundleReuse();
+  await prepareChartBucket(
+    client,
+    "owner",
+    identity,
+    ctx,
+    "360750",
+    "120",
+    "etf",
+    false,
+    false,
+    undefined,
+    reuse,
+  );
+  await prepareChartBucket(
+    client,
+    "owner",
+    identity,
+    ctx,
+    "360750",
+    "120",
+    "etf",
+    false,
+    false,
+    undefined,
+    reuse,
+  );
+  const bucketPath = `owner/${chartPath(identity, "360750", "120", "etf")}`;
+  // Initial miss + one readback verification of the newly written bucket;
+  // the second symbol call reuses it with no further download.
+  expect(download.mock.calls.filter(([key]) => key === bucketPath)).toHaveLength(2);
+});
+
+test("a stored-but-wrong recent bucket fails verification instead of being reused", async () => {
+  const { ctx, files, upload } = fixture();
+  const bucketPath = `owner/${chartPath(identity, "360750", "120", "etf")}`;
+  const download = vi.fn(async (key: string) => {
+    if (key === bucketPath && files.has(key))
+      return {
+        data: new Blob([
+          (await import("node:zlib")).gzipSync(
+            JSON.stringify({ "360750": { chart: [], history: [] } }),
+          ) as BlobPart,
+        ]),
+        error: null,
+      };
+    return files.has(key)
+      ? { data: new Blob([files.get(key)! as BlobPart]), error: null }
+      : { data: null, error: { statusCode: "404", message: "Object not found" } };
+  });
+  const client = {
+    storage: { from: () => ({ upload, download }) },
+  } as unknown as Parameters<typeof warmFullInstrumentCharts>[0];
+  await expect(
+    prepareChartBucket(
+      client,
+      "owner",
+      identity,
+      ctx,
+      "360750",
+      "120",
+      "etf",
+      false,
+      false,
+      undefined,
+      createChartBundleReuse(),
+    ),
+  ).rejects.toThrow("readback이 다릅니다");
 });
