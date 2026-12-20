@@ -169,5 +169,44 @@ test("recent bucket bundles are downloaded once per reuse scope, not per symbol"
     reuse,
   );
   const bucketPath = `owner/${chartPath(identity, "360750", "120", "etf")}`;
-  expect(download.mock.calls.filter(([key]) => key === bucketPath)).toHaveLength(1);
+  // Initial miss + one readback verification of the newly written bucket;
+  // the second symbol call reuses it with no further download.
+  expect(download.mock.calls.filter(([key]) => key === bucketPath)).toHaveLength(2);
+});
+
+test("a stored-but-wrong recent bucket fails verification instead of being reused", async () => {
+  const { ctx, files, upload } = fixture();
+  const bucketPath = `owner/${chartPath(identity, "360750", "120", "etf")}`;
+  const download = vi.fn(async (key: string) => {
+    if (key === bucketPath && files.has(key))
+      return {
+        data: new Blob([
+          (await import("node:zlib")).gzipSync(
+            JSON.stringify({ "360750": { chart: [], history: [] } }),
+          ) as BlobPart,
+        ]),
+        error: null,
+      };
+    return files.has(key)
+      ? { data: new Blob([files.get(key)! as BlobPart]), error: null }
+      : { data: null, error: { statusCode: "404", message: "Object not found" } };
+  });
+  const client = {
+    storage: { from: () => ({ upload, download }) },
+  } as unknown as Parameters<typeof warmFullInstrumentCharts>[0];
+  await expect(
+    prepareChartBucket(
+      client,
+      "owner",
+      identity,
+      ctx,
+      "360750",
+      "120",
+      "etf",
+      false,
+      false,
+      undefined,
+      createChartBundleReuse(),
+    ),
+  ).rejects.toThrow("readback이 다릅니다");
 });

@@ -14,15 +14,16 @@ export interface ChartPreparationStatus extends ChartIdentity {
 
 /** Status polling cadence. Each poll is a small status object read, but an
  * abandoned tab must not poll forever: stop on terminal states and cap the
- * number of polls (30 x 60s = 30 minutes, then a manual refresh rechecks). */
+ * number of polls (30 x 60s = 30 minutes, then a manual refresh rechecks).
+ * Failed fetches count toward the cap too. */
 export const CHART_PREPARATION_POLL_MS = 60_000;
 export const CHART_PREPARATION_MAX_POLLS = 30;
 export function chartPreparationPollIntervalMs(
   status: ChartPreparationState | undefined,
-  dataUpdateCount: number,
+  fetchCount: number,
 ): number | false {
   if (status === "COMPLETED_VERIFIED" || status === "INCOMPLETE") return false;
-  if (dataUpdateCount >= CHART_PREPARATION_MAX_POLLS) return false;
+  if (fetchCount >= CHART_PREPARATION_MAX_POLLS) return false;
   return CHART_PREPARATION_POLL_MS;
 }
 export function chartPreparationPath(identity: ChartIdentity) {

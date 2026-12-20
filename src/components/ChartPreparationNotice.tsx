@@ -29,7 +29,10 @@ export function ChartPreparationNotice({ identity }: { identity: ChartIdentity }
     gcTime: 0,
     retry: false,
     refetchInterval: (query) =>
-      chartPreparationPollIntervalMs(query.state.data?.status, query.state.dataUpdateCount),
+      chartPreparationPollIntervalMs(
+        query.state.data?.status,
+        query.state.dataUpdateCount + query.state.errorUpdateCount,
+      ),
   });
   const status = query.isError ? "UNKNOWN" : (query.data?.status ?? "UNKNOWN");
   return (

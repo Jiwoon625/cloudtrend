@@ -230,7 +230,21 @@ export async function readStoredChartBundleVerified(
         }>;
       };
       if (typeof api.info === "function") {
-        const { data, error } = await api.info(`${uid}/${path}`);
+        // Bound the metadata probe by the same read budget; a stalled probe
+        // must fall back to the download check instead of blocking forever.
+        const remaining =
+          retryOptions?.deadlineMs !== undefined
+            ? retryOptions.deadlineMs - Date.now()
+            : Number.POSITIVE_INFINITY;
+        const timeoutMs = Math.min(retryOptions?.timeoutMs ?? 20_000, remaining);
+        if (timeoutMs <= 0) throw new Error("metadata probe budget exhausted");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const { data, error } = await Promise.race([
+          api.info(`${uid}/${path}`),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("metadata probe timed out")), timeoutMs);
+          }),
+        ]).finally(() => clearTimeout(timer));
         const metadata = !error ? data?.metadata : undefined;
         const etag = String(metadata?.["eTag"] ?? metadata?.["etag"] ?? "")
           .replace(/^"|"$/g, "")
@@ -381,7 +395,22 @@ export async function prepareChartBucket(
     try {
       const meta = await writeBundle(client, uid, path, bundle);
       reuse?.meta.set(path, meta);
-      if (range === "120" && reuse) reuse.recent.set(path, Promise.resolve(bundle));
+      if (range === "120" && reuse) {
+        // A newly written bucket is verified once (metadata, or download on
+        // any doubt) before other symbols reuse it from memory; otherwise a
+        // stored-but-wrong bucket would pass the recent/full overlap check.
+        const stored = await readStoredChartBundleVerified(
+          client,
+          uid,
+          path,
+          meta,
+          bundle,
+          readOptions,
+        );
+        if (!stored || stableCacheJson(stored) !== stableCacheJson(bundle))
+          throw new Error("최근 차트 버킷 readback이 다릅니다.");
+        reuse.recent.set(path, Promise.resolve(bundle));
+      }
     } catch (error) {
       if (!allowUncached) throw error;
       console.warn("차트 저장 실패: 계산 결과를 먼저 반환합니다.", error);
