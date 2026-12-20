@@ -1,4 +1,7 @@
-import { readChartPreparationStatus } from "./chartPreparation.server";
+import {
+  readChartPreparationStatus,
+  readChartPreparationStatusLightweight,
+} from "./chartPreparation.server";
 import {
   storageReadBudget,
   storageBudgetFetch,
@@ -51,7 +54,7 @@ function validate(input: Input): Input {
     throw new Error("Invalid chart revision");
   return input;
 }
-async function session(input: Input, budget: StorageReadRetryOptions) {
+async function authClient(input: Input, budget: StorageReadRetryOptions) {
   const client = createClient(
     import.meta.env["VITE_SUPABASE_URL"] || "https://ahbvrtugugwnbrfnbxzp.supabase.co",
     import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
@@ -66,9 +69,12 @@ async function session(input: Input, budget: StorageReadRetryOptions) {
   );
   const { data, error } = await client.auth.getUser(input.accessToken);
   if (error || !data.user) throw new Error("로그인 세션을 확인해 주세요.");
-  const uid = data.user.id;
+  return { client, uid: data.user.id };
+}
+async function session(input: Input, budget: StorageReadRetryOptions) {
+  const { client, uid } = await authClient(input, budget);
   // 포인터는 CDN을 우회해 읽으므로 종목 상세 한 번에 같은 1MB대 객체를 여러 번 받는다.
-  // 짧은 TTL·동시 요청 합치기로 uncached egress를 줄인다(게시 직후 최대 20초 지연 가능).
+  // 짧은 TTL·동시 요청 합치기로 uncached egress를 줄인다(게시 직후 최대 75초 지연 가능).
   const saved = await readFreshPointerOnce(`${uid}:hard:cache/screening/latest.json`, () =>
     readFreshCacheObject<{
       publicationId?: string;
@@ -282,6 +288,13 @@ export const getChartPreparationStatusServer = createServerFn({ method: "POST" }
   .inputValidator(validate)
   .handler(async ({ data }) => {
     const budget = storageReadBudget();
+    // Polling must not download the ~1.5MB screening pointer every minute.
+    // The status object is owner+revision scoped and carries its own expected
+    // counts; only legacy publications without one fall back to the full
+    // session check below.
+    const { client, uid } = await authClient(data, budget);
+    const lightweight = await readChartPreparationStatusLightweight(client, uid, data, budget);
+    if (lightweight) return lightweight;
     const ctx = await session(data, budget);
     return readChartPreparationStatus(
       ctx.client,

@@ -7,9 +7,15 @@ import { expect, test, vi } from "vitest";
 import {
   prepareVerifiedCharts,
   readChartPreparationStatus,
+  readChartPreparationStatusLightweight,
   writeChartPreparationStatus,
 } from "../src/lib/chartPreparation.server";
-import { chartPreparationPath } from "../src/lib/chartPreparation";
+import {
+  chartPreparationPath,
+  chartPreparationPollIntervalMs,
+  CHART_PREPARATION_MAX_POLLS,
+  CHART_PREPARATION_POLL_MS,
+} from "../src/lib/chartPreparation";
 import { chartReadyPath } from "../src/lib/instrumentChartContract";
 
 const identity = { inputFingerprint: "a".repeat(64), resultDigest: "b".repeat(64) };
@@ -199,4 +205,50 @@ test("ETF-only repair cannot mark unverified stocks complete", async () => {
   expect(
     (await readChartPreparationStatus(f.client, "owner", identity, { stocks: 1, etfs: 1 })).status,
   ).toBe("INCOMPLETE");
+});
+
+test("lightweight polling reads only the status object and its expected counts", async () => {
+  const f = fixture();
+  // No status object yet: caller falls back to the full session check.
+  expect(await readChartPreparationStatusLightweight(f.client, "owner", identity)).toBeNull();
+  f.markers();
+  await writeChartPreparationStatus(f.client, "owner", {
+    ...identity,
+    version: "chart-preparation-v1",
+    status: "PREPARING",
+    recent: true,
+    full: false,
+    expected: { stocks: 3, etfs: 2 },
+  });
+  expect((await readChartPreparationStatusLightweight(f.client, "owner", identity))?.status).toBe(
+    "PREPARING",
+  );
+  await writeChartPreparationStatus(f.client, "owner", {
+    ...identity,
+    version: "chart-preparation-v1",
+    status: "COMPLETED_VERIFIED",
+    recent: true,
+    full: true,
+    expected: { stocks: 3, etfs: 2 },
+  });
+  expect((await readChartPreparationStatusLightweight(f.client, "owner", identity))?.status).toBe(
+    "COMPLETED_VERIFIED",
+  );
+  // Completed status without stored counts (older publication) needs fallback.
+  await writeChartPreparationStatus(f.client, "owner", {
+    ...identity,
+    version: "chart-preparation-v1",
+    status: "COMPLETED_VERIFIED",
+    recent: true,
+    full: true,
+  });
+  expect(await readChartPreparationStatusLightweight(f.client, "owner", identity)).toBeNull();
+});
+
+test("status polling stops on terminal states and after the poll cap", () => {
+  expect(chartPreparationPollIntervalMs("PREPARING", 1)).toBe(CHART_PREPARATION_POLL_MS);
+  expect(chartPreparationPollIntervalMs("UNKNOWN", 1)).toBe(CHART_PREPARATION_POLL_MS);
+  expect(chartPreparationPollIntervalMs("COMPLETED_VERIFIED", 1)).toBe(false);
+  expect(chartPreparationPollIntervalMs("INCOMPLETE", 1)).toBe(false);
+  expect(chartPreparationPollIntervalMs("PREPARING", CHART_PREPARATION_MAX_POLLS)).toBe(false);
 });

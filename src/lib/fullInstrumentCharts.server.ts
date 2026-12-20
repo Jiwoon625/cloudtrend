@@ -16,9 +16,11 @@ import {
   type ChartKind,
 } from "./instrumentChartContract";
 import {
+  createChartBundleReuse,
   prepareChartBucket,
-  readChartBundle,
+  readStoredChartBundleVerified,
   type ChartBundle,
+  type ChartBundleReuse,
   type ChartContext,
   type PreparedChart,
 } from "./instrumentChartStore.server";
@@ -49,8 +51,11 @@ export async function warmFullInstrumentCharts(
     includeStocks?: boolean;
     readOptions?: StorageReadRetryOptions;
     progress?: (completed: number, total: number) => Promise<void> | void;
+    /** Shared with recent-chart preparation so buckets are read once per run. */
+    reuse?: ChartBundleReuse;
   } = {},
 ): Promise<FullChartCoverage[]> {
+  const reuse = options.reuse ?? createChartBundleReuse();
   const readOptions: StorageReadRetryOptions = options.readOptions ?? {
     retries: STORAGE_VERIFY_READ_RETRIES,
     delaysMs: STORAGE_VERIFY_READ_RETRY_DELAYS_MS,
@@ -95,6 +100,7 @@ export async function warmFullInstrumentCharts(
       false,
       false,
       attemptOptions,
+      reuse,
     );
     try {
       validate(full);
@@ -113,7 +119,7 @@ export async function warmFullInstrumentCharts(
       );
       validate(full);
     }
-    await prepareChartBucket(
+    const fullPrices = await prepareChartBucket(
       client,
       owner,
       identity,
@@ -124,6 +130,7 @@ export async function warmFullInstrumentCharts(
       false,
       false,
       attemptOptions,
+      reuse,
     );
     const recent = await prepareChartBucket(
       client,
@@ -136,6 +143,7 @@ export async function warmFullInstrumentCharts(
       false,
       false,
       attemptOptions,
+      reuse,
     );
     if (stableCacheJson(full.chart.slice(-120)) !== stableCacheJson(recent.chart))
       throw new Error("Full and recent score histories differ");
@@ -145,16 +153,26 @@ export async function warmFullInstrumentCharts(
         stableCacheJson((recent as EtfInstrumentChartBundle).underlying)
     )
       throw new Error("Full and recent underlying histories differ");
-    const stored = await readChartBundle<ChartBundle>(
+    // Readback: storage metadata (eTag = MD5 of the exact bytes read/written
+    // above, plus size) proves the stored object without downloading the
+    // full history again. Any metadata doubt falls back to the download
+    // comparison below, unchanged.
+    const fullPath = chartPath(identity, symbol, "all", kind);
+    const fullPricesPath = chartPath(identity, symbol, "all", priceKind);
+    const stored = await readStoredChartBundleVerified(
       client,
       owner,
-      chartPath(identity, symbol, "all", kind),
+      fullPath,
+      reuse.meta.get(fullPath),
+      { [symbol]: full },
       attemptOptions,
     );
-    const storedPrices = await readChartBundle<ChartBundle>(
+    const storedPrices = await readStoredChartBundleVerified(
       client,
       owner,
-      chartPath(identity, symbol, "all", priceKind),
+      fullPricesPath,
+      reuse.meta.get(fullPricesPath),
+      { [symbol]: fullPrices },
       attemptOptions,
     );
     if (!stored?.[symbol] || !storedPrices?.[symbol])

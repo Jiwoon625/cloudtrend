@@ -16,8 +16,9 @@ const entries = new Map<string, Entry>();
 const inflight = new Map<string, Promise<unknown>>();
 const MAX_ENTRIES = 128;
 
-/** 이 값보다 오래된 항목은 다음 조회에서 버린다. 게시 주기(하루 2회)에 비해 충분히 짧다. */
-export const FRESH_POINTER_TTL_MS = 20_000;
+/** 이 값보다 오래된 항목은 다음 조회에서 버린다. 상태 폴링 간격(60초)보다 길어
+ * 폴링이 매번 포인터를 다시 받지 않고, 게시 주기(하루 2회)에 비해 충분히 짧다. */
+export const FRESH_POINTER_TTL_MS = 75_000;
 
 export async function readFreshPointerOnce<T>(
   key: string,
