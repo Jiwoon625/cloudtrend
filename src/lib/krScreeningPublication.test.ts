@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { preliminarySource } from "../../tests/kr-preliminary-fixture";
+import { pendingVkospiFixture, vkospiRow } from "../../tests/pending-vkospi-fixture";
 import {
   applyKrScreeningPublication,
   parseKrPublicationRequest,
   classifyKrScreeningPublication,
+  krSourcePublication,
 } from "./krScreeningPublication";
 import {
   buildKrSourcePublication,
@@ -471,5 +473,214 @@ describe("source-bound KR preliminary publication", () => {
     expect(buildKrSourcePublication(forged, final).supersedesPending).toBeUndefined();
     final.validation_result.krPublication.supersedesPending![0]!.fileHash = hash("wrong");
     expect(classifyKrScreeningPublication([source, final]).phase).toBe("PRELIMINARY");
+  });
+});
+
+describe("pending VKOSPI part publication", () => {
+  it("accepts a previous-session VKOSPI part only from verified rows and collector evidence", async () => {
+    const { request, source, rows } = pendingVkospiFixture();
+    const publication = buildKrSourcePublication(request, source, rows);
+    expect(publication).toMatchObject({
+      phase: "PRELIMINARY",
+      asOfDate: "2026-10-05",
+      pendingPart: "VKOSPI",
+      sourceFileHash: source.file_hash,
+      manifestSha256: request.manifestSha256,
+    });
+    const record = { ...source, validation_result: { krPublication: publication } };
+    expect(krSourcePublication(record)).toEqual(publication);
+    const verified = await verifyKrScreeningPublication(
+      client,
+      "owner",
+      [record],
+      ["symbol,date\nVKOSPI,2026-10-05\n"],
+    );
+    expect(verified).toMatchObject({ phase: "PRELIMINARY", asOfDate: "2026-10-05" });
+  });
+
+  it("keeps the run phase when a FINAL run carries the pending VKOSPI part", () => {
+    const { request, source, rows } = pendingVkospiFixture({ phase: "FINAL" });
+    const publication = buildKrSourcePublication(request, source, rows);
+    expect(publication).toMatchObject({
+      phase: "FINAL",
+      asOfDate: "2026-10-05",
+      pendingPart: "VKOSPI",
+    });
+    expect(
+      classifyKrScreeningPublication([
+        { ...source, validation_result: { krPublication: publication } },
+      ]).phase,
+    ).toBe("FINAL");
+  });
+
+  it("validates a VKOSPI part that reaches the manifest session as a normal part", () => {
+    const { request, rows } = pendingVkospiFixture({
+      rows: [vkospiRow("2026-10-05"), vkospiRow("2026-10-06")],
+    });
+    const source = {
+      max_date: "2026-10-06",
+      file_hash: hash("file"),
+      data_hash: hash("data"),
+      schema_hash: hash("schema"),
+    };
+    const publication = buildKrSourcePublication(request, source, rows);
+    expect(publication.pendingPart).toBeUndefined();
+    expect(publication).toMatchObject({ phase: "PRELIMINARY", asOfDate: "2026-10-06" });
+  });
+
+  it.each<[string, Parameters<typeof pendingVkospiFixture>[0]]>([
+    [
+      "absent vkospi evidence",
+      { edit: (m) => delete (m as Record<string, unknown>)["vkospiEvidence"] },
+    ],
+    [
+      "unavailable vkospi evidence",
+      { edit: (m) => void (m.vkospiEvidence.status = "UNAVAILABLE") },
+    ],
+    [
+      "a different vkospi latest date",
+      { edit: (m) => void (m.vkospiEvidence.latestDate = "2026-10-02") },
+    ],
+    ["a different vkospi row count", { edit: (m) => void (m.vkospiEvidence.rows = 3) }],
+    [
+      "a different previous session",
+      { edit: (m) => void (m.krxPublicationEvidence.calendar.previousSession = "2026-10-02") },
+    ],
+    [
+      "a session list without the previous session",
+      { edit: (m) => void (m.krxPublicationEvidence.calendar.sessions = ["2026-10-06"]) },
+    ],
+    [
+      "a market targeting the previous session",
+      {
+        edit: (m) => void (m.krxPublicationEvidence.markets["KOSPI"]!["targetDate"] = "2026-10-05"),
+      },
+    ],
+    [
+      "a non-VKOSPI row",
+      { rows: [vkospiRow("2026-10-02"), vkospiRow("2026-10-05", { symbol: "KOSPI" })] },
+    ],
+    [
+      "a stock-typed row",
+      { rows: [vkospiRow("2026-10-02"), vkospiRow("2026-10-05", { type: "STOCK" })] },
+    ],
+  ])("rejects a VKOSPI part with %s", (_name, options) => {
+    const { request, source, rows } = pendingVkospiFixture(options);
+    expect(() => buildKrSourcePublication(request, source, rows)).toThrow("evidence mismatch");
+  });
+
+  it("never trusts a request-supplied pendingPart without verified part rows", () => {
+    const { request, source, rows } = pendingVkospiFixture();
+    expect(() => buildKrSourcePublication({ ...request, pendingPart: "VKOSPI" }, source)).toThrow(
+      "latest-session evidence mismatch",
+    );
+    const mismatched = { ...request, pendingPart: "VKOSPI" as const };
+    expect(buildKrSourcePublication(mismatched, source, rows).pendingPart).toBe("VKOSPI");
+  });
+
+  it("rejects stored pending parts with an unknown value or without supporting evidence", () => {
+    const { request, source, rows } = pendingVkospiFixture();
+    const publication = buildKrSourcePublication(request, source, rows);
+    const record = { ...source, validation_result: { krPublication: publication } };
+    const unknown = {
+      ...record,
+      validation_result: { krPublication: { ...publication, pendingPart: "KOSPI" } },
+    };
+    expect(() => krSourcePublication(unknown)).toThrow("Invalid KR publication pending part");
+    expect(() => classifyKrScreeningPublication([unknown])).toThrow(
+      "Invalid KR publication pending part",
+    );
+    const bad = pendingVkospiFixture({
+      edit: (m) => void (m.vkospiEvidence.status = "UNAVAILABLE"),
+    });
+    const tampered = {
+      ...record,
+      validation_result: {
+        krPublication: {
+          ...publication,
+          manifestText: bad.manifestText,
+          manifestSha256: bad.request.manifestSha256,
+        },
+      },
+    };
+    expect(() => classifyKrScreeningPublication([tampered])).toThrow(
+      "latest-session evidence mismatch",
+    );
+    const absent = pendingVkospiFixture({
+      edit: (m) => delete (m as Record<string, unknown>)["vkospiEvidence"],
+    });
+    const tamperedAbsent = {
+      ...record,
+      validation_result: {
+        krPublication: {
+          ...publication,
+          manifestText: absent.manifestText,
+          manifestSha256: absent.request.manifestSha256,
+        },
+      },
+    };
+    expect(() => classifyKrScreeningPublication([tamperedAbsent])).toThrow(
+      "latest-session evidence mismatch",
+    );
+  });
+
+  it("retires the pending VKOSPI part on the next FINAL boundary coverage", () => {
+    const pending = pendingVkospiFixture();
+    const priorRecord = {
+      ...pending.source,
+      validation_result: {
+        krPublication: buildKrSourcePublication(pending.request, pending.source, pending.rows),
+      },
+    };
+    const finalDate = "2026-10-13";
+    const finalFixture = pendingVkospiFixture({
+      phase: "FINAL",
+      latest: finalDate,
+      previous: "2026-10-12",
+      rows: [vkospiRow("2026-10-12"), vkospiRow(finalDate)],
+    });
+    const finalSource = {
+      max_date: finalDate,
+      file_hash: hash("final-file"),
+      data_hash: hash("final-data"),
+      schema_hash: hash("final-schema"),
+    };
+    // A full VKOSPI part reaching the FINAL session is an ordinary part; its rows also carry
+    // the prior pending boundary (VKOSPI 2026-10-05) that retires the pending generation.
+    const finalPublication = buildKrSourcePublication(
+      finalFixture.request,
+      finalSource,
+      finalFixture.rows,
+    );
+    expect(finalPublication.pendingPart).toBeUndefined();
+    const finalRecord = { ...finalSource, validation_result: { krPublication: finalPublication } };
+    const priorBoundary = [
+      { symbol: "VKOSPI", date: "2026-10-02", type: "INDEX", marketCap: "", marketCapSource: "" },
+      { symbol: "VKOSPI", date: "2026-10-05", type: "INDEX", marketCap: "", marketCapSource: "" },
+    ];
+    const incoming = [
+      ...priorBoundary,
+      { symbol: "VKOSPI", date: finalDate, type: "INDEX", marketCap: "", marketCapSource: "" },
+    ];
+    const proof = buildKrPendingSupersessions(
+      [{ source: priorRecord, rows: priorBoundary }],
+      incoming,
+      finalDate,
+    );
+    expect(proof).toEqual([
+      {
+        sourceId: priorRecord.id,
+        fileHash: priorRecord.file_hash,
+        dataHash: priorRecord.data_hash,
+        schemaHash: priorRecord.schema_hash,
+        asOfDate: "2026-10-05",
+      },
+    ]);
+    expect(classifyKrScreeningPublication([priorRecord, finalRecord]).phase).toBe("PRELIMINARY");
+    finalRecord.validation_result.krPublication.supersedesPending = proof;
+    expect(classifyKrScreeningPublication([priorRecord, finalRecord])).toMatchObject({
+      phase: "FINAL",
+      asOfDate: finalDate,
+    });
   });
 });

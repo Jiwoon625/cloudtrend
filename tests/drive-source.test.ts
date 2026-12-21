@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { preliminarySource } from "./kr-preliminary-fixture";
+import { pendingVkospiFixture } from "./pending-vkospi-fixture";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -812,3 +813,206 @@ test.each(["drive", "publish"])(
     if (mode === "publish") expect(mocks.publish.mock.calls[0]![0].sources).toEqual(sources);
   },
 );
+
+async function preparePendingVkospiRun(options?: {
+  edit?: (manifest: Record<string, unknown>) => void;
+  mode?: "drive" | "publish";
+}) {
+  const manifest = JSON.parse(
+    await readFile(path.join(directory, "collector-manifest.json"), "utf8"),
+  );
+  manifest.vkospiEvidence = pendingVkospiFixture().manifest.vkospiEvidence;
+  options?.edit?.(manifest);
+  const stockCsv = await readFile(path.join(directory, "input.csv"), "utf8");
+  const vkCsv =
+    "symbol,name,market,securityType,date,open,high,low,close,priceSource\n" +
+    "VKOSPI,코스피 200 변동성지수,INDEX,INDEX,2026-10-02,46,46,45,45.5,DATA_GO_KR_DERIVATION_INDEX\n" +
+    "VKOSPI,코스피 200 변동성지수,INDEX,INDEX,2026-10-05,46,46,44,44.17,DATA_GO_KR_DERIVATION_INDEX\n";
+  manifest.csv = [
+    { file: "input.csv", sha256: sha(stockCsv), bytes: Buffer.byteLength(stockCsv) },
+    { file: "vkospi.csv", sha256: sha(vkCsv), bytes: Buffer.byteLength(vkCsv) },
+  ];
+  const text = JSON.stringify(manifest);
+  spec.manifestSha256 = sha(text);
+  spec.parts = [
+    { path: "input.csv", sha256: sha(stockCsv) },
+    { path: "vkospi.csv", sha256: sha(vkCsv) },
+  ];
+  await writeFile(path.join(directory, "collector-manifest.json"), text);
+  await writeFile(path.join(directory, "vkospi.csv"), vkCsv);
+  await saveCheckpoint(options?.mode ?? "drive");
+}
+
+test("pending VKOSPI part with collector evidence is accepted at its previous-session date", async () => {
+  const history = await injectedHistory("2026-10-05");
+  await preparePendingVkospiRun();
+  await runDriveScreening(directory, false, history);
+  expect(mocks.run).toHaveBeenCalledTimes(1);
+  const inputs = mocks.run.mock.calls[0]![1];
+  const vk = inputs.find((i: { fileName: string }) => i.fileName === "vkospi.csv");
+  expect(vk.sourceRecord).toMatchObject({ max_date: "2026-10-05", storage_bucket: "google-drive" });
+  expect(vk.sourceRecord.validation_result.krPublication).toMatchObject({
+    phase: "PRELIMINARY",
+    asOfDate: "2026-10-05",
+    pendingPart: "VKOSPI",
+  });
+  const stock = inputs.find((i: { fileName: string }) => i.fileName === "input.csv");
+  expect(stock.sourceRecord.validation_result.krPublication).toMatchObject({
+    phase: "PRELIMINARY",
+    asOfDate: "2026-10-06",
+  });
+  expect(stock.sourceRecord.validation_result.krPublication.pendingPart).toBeUndefined();
+});
+
+test("a VKOSPI part without matching collector evidence fails before calculation", async () => {
+  const history = await injectedHistory("2026-10-05");
+  await preparePendingVkospiRun({
+    edit: (manifest) => {
+      (manifest["vkospiEvidence"] as { rows: number }).rows = 3;
+    },
+  });
+  await expect(runDriveScreening(directory, false, history)).rejects.toThrow(
+    "latest-session evidence mismatch",
+  );
+  expect(mocks.run).not.toHaveBeenCalled();
+});
+
+test("publish mode carries the pending VKOSPI source through drivePublicationSources", async () => {
+  const history = await injectedHistory("2026-10-05");
+  await preparePendingVkospiRun({ mode: "publish" });
+  mocks.run.mockResolvedValue({
+    outputDir: directory,
+    run: { id: "synthetic-engine-run" },
+    summary: { krPublication: { phase: "PRELIMINARY" } },
+  });
+  await runDriveScreening(directory, false, history);
+  const request = mocks.publish.mock.calls[0]![0];
+  const vk = request.sources.find((s: { csvFile: string }) => s.csvFile === "vkospi.csv");
+  expect(vk.record.validation_result.krPublication).toMatchObject({
+    pendingPart: "VKOSPI",
+    asOfDate: "2026-10-05",
+  });
+  const { drivePublicationSources } = await import("../src/lib/driveResultPublication");
+  const proof = {
+    version: "drive-result-publication-v1",
+    baseFingerprint: sha("base"),
+    asOfDate: "2026-10-06",
+    phase: "PRELIMINARY",
+    sources: request.sources,
+  };
+  const combined = await drivePublicationSources(
+    proof,
+    [],
+    sha("base"),
+    "2026-10-06",
+    "PRELIMINARY",
+  );
+  expect(combined).toHaveLength(request.sources.length);
+  const tampered = structuredClone(request.sources);
+  tampered.find(
+    (s: { csvFile: string }) => s.csvFile === "vkospi.csv",
+  ).record.validation_result.krPublication.pendingPart = "KOSPI";
+  await expect(
+    drivePublicationSources(
+      { ...proof, sources: tampered },
+      [],
+      sha("base"),
+      "2026-10-06",
+      "PRELIMINARY",
+    ),
+  ).rejects.toThrow("pending part");
+});
+
+test("FINAL Drive input retires a prior pending VKOSPI part by its boundary rows", async () => {
+  const { validateSourceText, compareSourceRows } = await import("../src/lib/sourceData");
+  const { recordFor } = await import("../scripts/source-registry-store");
+  const { buildKrSourcePublication } = await import("../src/lib/krScreeningPublication.server");
+  const { classifyKrScreeningPublication } = await import("../src/lib/krScreeningPublication");
+  const priorCsv =
+    "symbol,name,market,type,date,close,volume,marketCapSource\n" +
+    "VKOSPI,코스피 200 변동성지수,INDEX,INDEX,2026-10-02,45.5,0,\n" +
+    "VKOSPI,코스피 200 변동성지수,INDEX,INDEX,2026-10-05,44.17,0,\n";
+  const validation = await validateSourceText(priorCsv, "prior-vkospi.csv");
+  const pending = pendingVkospiFixture();
+  const prior = recordFor({
+    id: "prior-vkospi-pending",
+    userId: process.env["SUPABASE_USER_ID"]!,
+    sourceType: "screening",
+    origin: "github_action",
+    storagePath: "drive://prior/vkospi.csv",
+    validation,
+    overlap: compareSourceRows([], []),
+  });
+  prior.validation_result = {
+    ...prior.validation_result,
+    krPublication: buildKrSourcePublication(pending.request, prior, validation.rows),
+  };
+  expect(prior.validation_result.krPublication).toMatchObject({
+    pendingPart: "VKOSPI",
+    asOfDate: "2026-10-05",
+  });
+  const history = {
+    inputs: [
+      {
+        id: prior.id,
+        fileName: "prior-vkospi.csv",
+        bytes: priorCsv.length,
+        savedAt: "2026-10-05T16:00:00Z",
+        text: validation.canonicalCsv,
+        fileHash: prior.file_hash,
+        dataHash: prior.data_hash,
+        schemaHash: prior.schema_hash,
+        validation: { ...validation, rows: [] },
+        sourceRecord: prior,
+      },
+    ],
+    provenance: { kind: "VERIFIED_IMMUTABLE_DRIVE_HISTORY", baselineSha256: "verified-baseline" },
+    beforePublish: vi.fn(),
+  };
+  const csv =
+    "symbol,name,market,type,date,close,volume,marketCapSource,marketCap\n" +
+    "KOSPI,Index,INDEX,INDEX,2026-10-06,2500,0,,\n" +
+    "VKOSPI,코스피 200 변동성지수,INDEX,INDEX,2026-10-05,44.17,0,,\n" +
+    "VKOSPI,코스피 200 변동성지수,INDEX,INDEX,2026-10-06,43.5,0,,\n" +
+    "TEST,Synthetic,KOSPI,STOCK,2026-10-06,100,1000,KRX_STOCK,100000000000\n";
+  const manifest = JSON.parse(
+    await readFile(path.join(directory, "collector-manifest.json"), "utf8"),
+  );
+  manifest.latestKrxPublicationPending = false;
+  manifest.latestKrxPendingDate = null;
+  manifest.krxPublicationEvidence.phase = "FINAL";
+  for (const market of Object.values(manifest.krxPublicationEvidence.markets) as Array<
+    Record<string, unknown>
+  >)
+    Object.assign(market, {
+      status: "PUBLISHED",
+      lastPublishedDate: "2026-10-06",
+      usableRows: 1,
+      rawRows: 1,
+    });
+  manifest.csv = [{ file: "input.csv", sha256: sha(csv), bytes: Buffer.byteLength(csv) }];
+  const manifestText = JSON.stringify(manifest);
+  spec.manifestSha256 = sha(manifestText);
+  spec.parts = [{ path: "input.csv", sha256: sha(csv) }];
+  await saveCheckpoint();
+  await writeFile(path.join(directory, "collector-manifest.json"), manifestText);
+  await writeFile(path.join(directory, "input.csv"), csv);
+  await runDriveScreening(directory, false, history);
+  const inputs = mocks.run.mock.calls[0]![1];
+  const finalInput = inputs.find((i: { fileName: string }) => i.fileName === "input.csv");
+  expect(finalInput.sourceRecord.validation_result.krPublication.supersedesPending).toEqual([
+    {
+      sourceId: prior.id,
+      fileHash: prior.file_hash,
+      dataHash: prior.data_hash,
+      schemaHash: prior.schema_hash,
+      asOfDate: "2026-10-05",
+    },
+  ]);
+  expect(
+    classifyKrScreeningPublication(
+      inputs.flatMap((i: { sourceRecord?: unknown }) => (i.sourceRecord ? [i.sourceRecord] : [])),
+      "2026-10-06",
+    ).phase,
+  ).toBe("FINAL");
+});

@@ -15,6 +15,7 @@ import {
   type KrPublicationSource,
   type KrSourcePublication,
 } from "./krScreeningPublication";
+import { isPendingVkospiPart } from "../../scripts/pending-vkospi-part";
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
 /** A raw pending marker is a fail-closed backstop, never an authorization to publish FINAL. */
@@ -34,16 +35,33 @@ export function buildKrSourcePublication(
     data_hash: string;
     schema_hash: string;
   },
+  partRows?: readonly CanonicalSourceRow[],
 ): KrSourcePublication {
   if (!source.max_date || sha(request.manifestText) !== request.manifestSha256)
     throw new Error("KR publication manifest SHA-256 mismatch");
-  validateKrPublicationManifest(request, source.max_date);
-  const result: KrSourcePublication = {
+  // 저녁·아침 실행의 VKOSPI 파트는 전일 확정분까지밖에 닿지 않는다. 수집 증거와 검증된
+  // 파트 행이 그 경계를 증명할 때만 서버가 pendingPart를 부여하며, 요청에 실린 값은 버린다.
+  const base: KrPublicationRequest = {
     version: request.version,
     phase: request.phase,
     requestId: request.requestId,
     manifestText: request.manifestText,
     manifestSha256: request.manifestSha256,
+  };
+  const pendingPart =
+    partRows &&
+    isPendingVkospiPart({
+      rows: partRows,
+      manifest: JSON.parse(request.manifestText) as unknown,
+      maxDate: source.max_date,
+    })
+      ? ("VKOSPI" as const)
+      : undefined;
+  const effective: KrPublicationRequest = pendingPart ? { ...base, pendingPart } : base;
+  validateKrPublicationManifest(effective, source.max_date);
+  const result: KrSourcePublication = {
+    ...base,
+    ...(pendingPart ? { pendingPart } : {}),
     asOfDate: source.max_date,
     sourceFileHash: source.file_hash,
     sourceDataHash: source.data_hash,
