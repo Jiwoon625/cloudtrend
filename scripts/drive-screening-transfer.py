@@ -148,18 +148,31 @@ def inspect_archive(data, run_id):
         digest = hashlib.sha256(raw).hexdigest()
         require(entry["sha256"].removeprefix("sha256:") == digest and entry["bytes"] == len(raw), "Input CSV hash/size mismatch")
         latest = ""
+        part_symbols = set()
+        part_rows = 0
         for row in csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))):
             require(row["date"] <= date, "Input includes a future session")
             key = (row["symbol"], row["date"])
             require(key not in keys, "Duplicate symbol/session across input parts")
             keys.add(key)
+            part_symbols.add(row["symbol"])
+            part_rows += 1
             latest = max(latest, row["date"])
             if row["date"] == date and float(row.get("close") or 0) > 0:
                 if row.get("securityType", row.get("type")) in ("STOCK", "ETF"):
                     symbols.add(row["symbol"])
                 else:
                     indices.add(row["symbol"])
-        require(latest == date, "CSV part does not reach manifest session")
+        if latest != date:
+            # 확정 VKOSPI 원본은 다음 영업일 13시 이후에만 공개되므로 저녁·다음 날 아침 실행의
+            # VKOSPI 부품은 전일 확정분(previousSession)까지만 닿는다. 수집 증거가 그 상태를
+            # PENDING_PUBLICATION으로 명시하고, 부품이 VKOSPI 행만 그 증거의 행 수만큼 담았을 때만 허용한다.
+            evidence = m.get("vkospiEvidence") if isinstance(m.get("vkospiEvidence"), dict) else {}
+            previous = (m.get("krxPublicationEvidence", {}).get("calendar") or {}).get("previousSession")
+            require(part_symbols == {"VKOSPI"} and evidence.get("status") == "PENDING_PUBLICATION"
+                    and evidence.get("latestDate") == latest == previous
+                    and evidence.get("rows") == part_rows,
+                    "CSV part does not reach manifest session")
         parts.append({"name": name, "bytes": raw, "sha256": digest})
     require(len(keys) == m.get("rowCount"), "Manifest row count mismatch")
     expected = set(m.get("requestedSymbols", []))
