@@ -180,6 +180,37 @@ class AdapterTests(unittest.TestCase):
                 with patch.object(v7, 'MAX_ADAPTER_PARTS', 1), self.assertRaisesRegex(ValueError, 'Too many'):
                     v7.coalesce_delta(manifest, d)
 
+    def test_pending_vkospi_part_requires_collector_evidence(self):
+        vkospi = ('VKOSPI.csv', 'symbol,name,market,securityType,date,open,high,low,close,priceSource\n'
+                  'VKOSPI,코스피 200 변동성지수,INDEX,INDEX,2026-11-05,1,1,1,47.39,DATA_GO_KR_DERIVATION_INDEX\n'.encode())
+        raw, delta = fixture()
+        with zipfile.ZipFile(io.BytesIO(delta)) as z:
+            members = [(name, z.read(name)) for name in z.namelist()]
+        members.append(vkospi)
+        raw, delta = fixture(members=members)
+        m = json.loads(raw)
+        m['krxPublicationEvidence']['calendar']['previousSession'] = '2026-11-05'
+        m['vkospiEvidence'] = {'version': 'vkospi-evidence-v1', 'status': 'PENDING_PUBLICATION',
+            'source': 'DATA_GO_KR_DERIVATION_INDEX', 'latestDate': '2026-11-05', 'rows': 1}
+        raw = json.dumps(m, ensure_ascii=False, indent=2).encode()
+        with tempfile.TemporaryDirectory() as d:
+            v7.prepare_run(FakeDrive({MANIFEST_ID: raw, DELTA_ID: delta}), MANIFEST_ID, sha(raw), d)
+            archive, manifest, derived_raw, parts = v7.build_adapter(d, MANIFEST_ID, sha(raw))
+            self.assertEqual(manifest['rowCount'], 4)
+            self.assertEqual(len(parts), 3)
+            self.assertIn(b'DATA_GO_KR_DERIVATION_INDEX', b''.join(p['bytes'] for p in parts))
+        for change in ('absent', {'latestDate': '2026-11-06'}, {'rows': 2}, {'status': 'UNAVAILABLE'}):
+            bad = copy.deepcopy(m)
+            if change == 'absent':
+                bad.pop('vkospiEvidence', None)
+            else:
+                bad['vkospiEvidence'].update(change)
+            raw_bad = json.dumps(bad, ensure_ascii=False, indent=2).encode()
+            with tempfile.TemporaryDirectory() as d:
+                v7.prepare_run(FakeDrive({MANIFEST_ID: raw_bad, DELTA_ID: delta}), MANIFEST_ID, sha(raw_bad), d)
+                with self.assertRaisesRegex(ValueError, 'does not reach manifest session'):
+                    v7.build_adapter(d, MANIFEST_ID, sha(raw_bad))
+
     def test_duplicate_keys_fail_legacy_validation(self):
         raw, delta = fixture()
         with zipfile.ZipFile(io.BytesIO(delta)) as z:
