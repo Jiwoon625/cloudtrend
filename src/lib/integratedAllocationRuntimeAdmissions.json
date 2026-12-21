@@ -75,6 +75,11 @@
       "runtimeCodeHash": "sha256:d64d6767a7bf3b793e57a7e52508e4f154f65d94487f6c2f1612bae887b28eaf",
       "frozenCodeHash": "sha256:dffdb12c0e7b79ca68d246b0f607b83bf6d1324b90cb7a50bafea79acd2332d4",
       "reviewId": "kr-vkospi-original-collection-v1-20261219"
+    },
+    {
+      "runtimeCodeHash": "sha256:caa86ed95183cb5d00eb8cc7904a381f43c23ed408e49d3aaedea76239e4719f",
+      "frozenCodeHash": "sha256:dffdb12c0e7b79ca68d246b0f607b83bf6d1324b90cb7a50bafea79acd2332d4",
+      "reviewId": "kr-ts-vkospi-pending-part-v1-20261221"
     }
   ]
 }

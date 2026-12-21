@@ -100,6 +100,10 @@
     {
       "runtimeCodeHash": "sha256:ffe09b2ad44302fd9f6716b7a9d7136df188329fd8d95cd4aa9e5dc5f4eb8e29",
       "reviewId": "kr-vkospi-original-collection-v1-20261219"
+    },
+    {
+      "runtimeCodeHash": "sha256:5ee5d590ffba3c1b084acd3a7d831dc437bb85c641189ad73b265ae4d0ad91e7",
+      "reviewId": "kr-ts-vkospi-pending-part-v1-20261221"
     }
   ]
 }

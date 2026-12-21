@@ -53,7 +53,12 @@ interface CollectorManifest {
   actualLatestPriceDate: string;
   krxPublicationEvidence: {
     phase: string;
-    calendar?: { previousSession?: string; sessions?: string[] };
+    calendar?: { latestSession?: string; previousSession?: string; sessions?: string[] };
+  };
+  vkospiEvidence?: {
+    status?: string;
+    latestDate?: string | null;
+    rows?: number;
   };
   requestedSymbols?: string[];
   csv: Array<{ file: string; sha256: string; bytes: number }>;
@@ -312,7 +317,11 @@ export async function runDriveScreening(
             validation,
             overlap: compareSourceRows([], []),
           });
-          const krPublication = buildKrSourcePublication(group.publication, record);
+          const krPublication = buildKrSourcePublication(
+            group.publication,
+            record,
+            validation.rows,
+          );
           if (krPublication.phase === "FINAL") {
             const targets = validation.rows.filter(
               (r) => r.date === krPublication.asOfDate && ["STOCK", "ETF"].includes(r.type),

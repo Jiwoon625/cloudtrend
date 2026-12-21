@@ -7,6 +7,11 @@ export interface KrPublicationRequest {
   requestId: string;
   manifestText: string;
   manifestSha256: string;
+  /**
+   * Server-derived only: an index part that stops at the previous session because the
+   * collector evidence marks the confirmed source PENDING_PUBLICATION (VKOSPI).
+   */
+  pendingPart?: "VKOSPI";
 }
 /** Ingestion boundary allowlist; source hashes and repair proofs are server-derived. */
 export function parseKrPublicationRequest(value: unknown): KrPublicationRequest {
@@ -76,6 +81,8 @@ export function krSourcePublication(source: KrPublicationSource): KrSourcePublic
   const raw = publicationObject(validation)["krPublication"];
   if (raw === undefined) return undefined;
   const p = publicationObject(raw) as unknown as KrSourcePublication;
+  if (p.pendingPart !== undefined && p.pendingPart !== "VKOSPI")
+    throw new Error("Invalid KR publication pending part");
   if (
     p.version !== KR_PUBLICATION_VERSION ||
     !["PRELIMINARY", "FINAL"].includes(p.phase) ||
@@ -115,6 +122,8 @@ export function krSourcePublication(source: KrPublicationSource): KrSourcePublic
 
 /** Only supported official-provider/calendar evidence can authorize a pending preview. */
 export function validateKrPublicationManifest(request: KrPublicationRequest, asOfDate: string) {
+  if (request.pendingPart !== undefined && request.pendingPart !== "VKOSPI")
+    throw new Error("Invalid KR publication pending part");
   const m = publicationObject(JSON.parse(request.manifestText));
   if (
     m["runId"] !== request.requestId ||
@@ -131,31 +140,52 @@ export function validateKrPublicationManifest(request: KrPublicationRequest, asO
     );
   const e = publicationObject(m["krxPublicationEvidence"]);
   const calendar = publicationObject(e["calendar"]);
+  const latestSession = calendar["latestSession"];
   if (
     e["version"] !== "krx-publication-readiness-v1" ||
     e["phase"] !== request.phase ||
-    calendar["latestSession"] !== asOfDate ||
+    typeof latestSession !== "string" ||
+    !date.test(latestSession) ||
     calendar["source"] !== "TOSS_BOTH_MARKET_INDEX_CANDLES" ||
     typeof calendar["checkedAt"] !== "string" ||
     !Number.isFinite(Date.parse(calendar["checkedAt"])) ||
     !Array.isArray(calendar["sessions"]) ||
-    !calendar["sessions"].includes(asOfDate) ||
-    m["actualLatestPriceDate"] !== asOfDate ||
-    m["cutoffDateInclusive"] !== asOfDate
+    !calendar["sessions"].includes(latestSession) ||
+    m["actualLatestPriceDate"] !== latestSession ||
+    m["cutoffDateInclusive"] !== latestSession
   )
     throw new Error("KR publication manifest latest-session evidence mismatch");
+  if (request.pendingPart === "VKOSPI") {
+    // 확정 VKOSPI 원본은 다음 영업일 13시 이후에만 공개된다. 저녁·아침 실행의 VKOSPI 파트는
+    // 전일 확정분(previousSession)까지만 닿으므로 이 파트의 기준일은 직전 세션이며, 수집
+    // 증거가 그 경계를 PENDING_PUBLICATION으로 명시해야만 허용한다.
+    const vkospi = publicationObject(m["vkospiEvidence"] ?? {});
+    if (
+      asOfDate !== calendar["previousSession"] ||
+      !date.test(asOfDate) ||
+      !calendar["sessions"].includes(asOfDate) ||
+      vkospi["status"] !== "PENDING_PUBLICATION" ||
+      vkospi["latestDate"] !== asOfDate ||
+      typeof vkospi["rows"] !== "number" ||
+      !Number.isInteger(vkospi["rows"]) ||
+      vkospi["rows"] <= 0
+    )
+      throw new Error("KR publication manifest latest-session evidence mismatch");
+  } else if (latestSession !== asOfDate) {
+    throw new Error("KR publication manifest latest-session evidence mismatch");
+  }
   const markets = publicationObject(e["markets"]);
   let pending = 0;
   for (const name of ["KOSPI", "KOSDAQ", "ETF"]) {
     const market = publicationObject(markets[name]);
-    if (market["provider"] !== "KRX_OPENAPI" || market["targetDate"] !== asOfDate)
+    if (market["provider"] !== "KRX_OPENAPI" || market["targetDate"] !== latestSession)
       throw new Error("KR publication provider/date evidence mismatch");
     if (market["status"] === "PENDING_PUBLICATION") {
       pending++;
       if (
         market["lastPublishedDate"] !== calendar["previousSession"] ||
         typeof market["lastPublishedDate"] !== "string" ||
-        market["lastPublishedDate"] >= asOfDate ||
+        market["lastPublishedDate"] >= latestSession ||
         market["usableRows"] !== 0 ||
         !(
           (market["responseStatus"] === "empty_unconfirmed" &&
@@ -171,7 +201,7 @@ export function validateKrPublicationManifest(request: KrPublicationRequest, asO
         throw new Error("Invalid KRX pending-publication evidence");
     } else if (
       !["PUBLISHED", "EXACT_READY"].includes(String(market["status"])) ||
-      market["lastPublishedDate"] !== asOfDate ||
+      market["lastPublishedDate"] !== latestSession ||
       market["referenceOnlyPrices"] !== false ||
       typeof market["usableRows"] !== "number" ||
       market["usableRows"] <= 0
@@ -183,7 +213,7 @@ export function validateKrPublicationManifest(request: KrPublicationRequest, asO
     request.phase === "PRELIMINARY"
       ? pending === 0 ||
         m["latestKrxPublicationPending"] !== true ||
-        m["latestKrxPendingDate"] !== asOfDate
+        m["latestKrxPendingDate"] !== latestSession
       : pending > 0 || m["latestKrxPublicationPending"] === true
   )
     throw new Error("KR publication phase contradicts pending evidence");
