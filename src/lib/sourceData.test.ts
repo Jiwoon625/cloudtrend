@@ -3,6 +3,8 @@ import { parseManualMarketData } from "./engine/manualDataset";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  CANONICAL_SOURCE_COLUMNS,
+  OPTIONAL_SOURCE_COLUMNS,
   SOURCE_MAX_FILE_BYTES,
   compareSourceRows,
   parseDelimitedRows,
@@ -148,6 +150,103 @@ describe("CloudTrend source validation", () => {
     );
     const overlap = compareSourceRows(incoming.rows, [{ sourceId: "old", rows: existing.rows }]);
     expect(overlap).toMatchObject({ incomingRows: 2, newRows: 1, conflictingRows: 1 });
+  });
+});
+
+describe("v7 CSV column diet optional schema compatibility", () => {
+  // collectors/drive_history_v7/provider.py가 개별종목 v7 CSV에서 더 이상 출력하지 않는 39개 컬럼.
+  const LEGACY_OPTIONAL_HEADER =
+    "programTradeSource,cfdBuyBalanceQuantity,cfdBuyBalanceRate,cfdSellBalanceQuantity,cfdSellBalanceRate," +
+    "individualBuyVolume,individualSellVolume,individualNetBuyVolume,individualNetBuyValue,foreignBuyVolume,foreignSellVolume," +
+    "foreignHoldingQuantity,foreignHoldingLimitQuantity,foreignHoldingRate,foreignHoldingRatePct," +
+    "institutionBuyVolume,institutionSellVolume,otherCorporationBuyVolume,otherCorporationSellVolume," +
+    "otherCorporationNetBuyVolume,otherCorporationNetBuyValue,financialInvestmentNetBuyVolume,insuranceNetBuyVolume," +
+    "trustNetBuyVolume,privateEquityFundNetBuyVolume,bankNetBuyVolume,otherFinancialInstitutionNetBuyVolume," +
+    "pensionFundNetBuyVolume,investorUpdatedAt,investorValueSource,investorVolumeSource,shortSellingVolume," +
+    "shortSellingAmount,shortSellingAmountRate,shortUpdatedAt,lendingExecutionQuantity,lendingRepaymentQuantity," +
+    "lendingBalanceAmount,lendingUpdatedAt";
+  const DIET_KEPT_HEADER =
+    "symbol,name,market,securityType,date,open,high,low,close,volume,foreignNetBuyVolume,institutionNetBuyVolume," +
+    "shortSellingVolumeRate,lendingBalanceQuantity,priceSource,tradingValue,tradingValueSource,marketCap,listedShares," +
+    "marketCapSource,foreignNetBuyValue,institutionNetBuyValue,krxTradingValue,krxMarketCap,krxListedShares,krxVolume";
+  const DIET_KEPT_ROW =
+    "000100,유한양행,KOSPI,STOCK,2026-12-23,100,110,90,100,1000,10,20,1.5,500,TOSS_ADJUSTED_CANDLE,100000,KRX_STOCK," +
+    "1000000,10000,KRX_STOCK,3000,4000,100000,1000000,10000,1000";
+
+  it("keeps the 39 pruned columns in the canonical schema only as optional", () => {
+    expect(OPTIONAL_SOURCE_COLUMNS).toHaveLength(39);
+    expect(new Set(OPTIONAL_SOURCE_COLUMNS).size).toBe(39);
+    expect(LEGACY_OPTIONAL_HEADER.split(",")).toEqual([...OPTIONAL_SOURCE_COLUMNS]);
+    const canonical = new Set<string>(CANONICAL_SOURCE_COLUMNS);
+    for (const column of OPTIONAL_SOURCE_COLUMNS) expect(canonical.has(column)).toBe(true);
+    // 엔진(priorityScoreV8 등)·수급 금액·KRX 병합이 실제로 읽는 컬럼은 하나도 제외 대상이 아니다.
+    const engineColumns = [
+      "shortSellingVolumeRate",
+      "lendingBalanceQuantity",
+      "foreignNetBuyVolume",
+      "institutionNetBuyVolume",
+      "foreignNetBuyValue",
+      "institutionNetBuyValue",
+      "tradingValue",
+      "tradingValueSource",
+      "marketCap",
+      "listedShares",
+      "marketCapSource",
+      "priceSource",
+      "krxMarketCap",
+      "krxListedShares",
+      "krxTradingValue",
+      "krxVolume",
+      "etfTradingValue",
+      "etfNav",
+      "etfMarketCap",
+      "etfNetAssetTotalAmount",
+      "etfListedUnits",
+      "etfUnderlyingIndexClose",
+      "etfUnderlyingIndexName",
+    ];
+    for (const column of engineColumns) expect(OPTIONAL_SOURCE_COLUMNS).not.toContain(column);
+  });
+
+  it("accepts the diet CSV and the legacy 65-column CSV with the same kept fields", async () => {
+    const diet = await validateSourceText(`${DIET_KEPT_HEADER}\n${DIET_KEPT_ROW}\n`, "diet.csv");
+    const legacyBlank = await validateSourceText(
+      `${DIET_KEPT_HEADER},${LEGACY_OPTIONAL_HEADER}\n${DIET_KEPT_ROW},${",".repeat(38)}\n`,
+      "legacy.csv",
+    );
+    expect(diet.valid, JSON.stringify(diet.errors)).toBe(true);
+    expect(legacyBlank.valid, JSON.stringify(legacyBlank.errors)).toBe(true);
+    expect(diet.warnings.map((w) => w.code)).not.toContain("MISSING_RECOMMENDED_COLUMN");
+    expect(diet.columns).toHaveLength(26);
+    expect(legacyBlank.columns).toHaveLength(65);
+    // 값이 빈 legacy 65컬럼과 신규 26컬럼은 canonical 행·dataHash가 동일하다.
+    expect(legacyBlank.rows).toEqual(diet.rows);
+    expect(legacyBlank.dataHash).toBe(diet.dataHash);
+    expect(diet.canonicalCsv).toContain("shortSellingVolume,");
+    expect(diet.rows[0]).toMatchObject({
+      type: "STOCK",
+      shortSellingVolumeRate: "1.5",
+      lendingBalanceQuantity: "500",
+      foreignNetBuyVolume: "10",
+      institutionNetBuyVolume: "20",
+      krxListedShares: "10000",
+    });
+  });
+
+  it("preserves optional values when a legacy CSV still carries them", async () => {
+    const optionalValues: string[] = Array.from({ length: 39 }, (_, index) =>
+      index === 0 ? "" : "1",
+    );
+    optionalValues[31] = "10"; // shortSellingVolume
+    const legacy = await validateSourceText(
+      `${DIET_KEPT_HEADER},${LEGACY_OPTIONAL_HEADER}\n${DIET_KEPT_ROW},${optionalValues.join(",")}\n`,
+      "legacy-values.csv",
+    );
+    expect(legacy.valid, JSON.stringify(legacy.errors)).toBe(true);
+    expect(legacy.rows[0]).toMatchObject({
+      shortSellingVolume: "10",
+      shortSellingVolumeRate: "1.5",
+    });
   });
 });
 

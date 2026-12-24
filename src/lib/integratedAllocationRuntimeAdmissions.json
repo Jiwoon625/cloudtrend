@@ -80,6 +80,11 @@
       "runtimeCodeHash": "sha256:caa86ed95183cb5d00eb8cc7904a381f43c23ed408e49d3aaedea76239e4719f",
       "frozenCodeHash": "sha256:dffdb12c0e7b79ca68d246b0f607b83bf6d1324b90cb7a50bafea79acd2332d4",
       "reviewId": "kr-ts-vkospi-pending-part-v1-20261221"
+    },
+    {
+      "runtimeCodeHash": "sha256:214f583fcba978bae146b491f4f7f6ed1893dfdd8d9643d87ff16a5b420616aa",
+      "frozenCodeHash": "sha256:dffdb12c0e7b79ca68d246b0f607b83bf6d1324b90cb7a50bafea79acd2332d4",
+      "reviewId": "kr-v7-csv-column-diet-v1-20261225"
     }
   ]
 }

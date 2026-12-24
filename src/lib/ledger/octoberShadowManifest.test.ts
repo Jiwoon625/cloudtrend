@@ -173,10 +173,10 @@ export const list = [
 
 it("keeps reviewed runtime provenance compatible with the eight frozen Shadow contracts", async () => {
   const runtime = await shadowEngineManifest();
-  // 2026-12-19 VKOSPI original collection runtime (previous-session
-  // confirmed VKOSPI gate + realized-volatility fallback).
+  // 2026-12-25 v7 CSV column diet runtime (sourceData.ts keeps the 39 pruned
+  // collector columns as optional schema only; calculations are unchanged).
   expect(runtime.codeHash).toBe(
-    "sha256:bc5dbf0005bd2d3cdf656d071841a029bd12737ec534afdcd0ae660d043a3f6b",
+    "sha256:c343950f24f2fd5d4d0068c8a363e20caefd0f8911ac219ede32f2bfc37f79a5",
   );
   expect(REVIEWED_SHADOW_RUNTIME_CODE_HASHES).toContain(REVIEWED_RETROSPECTIVE_SOURCE_RUNTIME_HASH);
   expect(REVIEWED_SHADOW_RUNTIME_CODE_HASHES).toContain(runtime.codeHash);

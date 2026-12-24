@@ -1137,6 +1137,33 @@ def collect_short_lending_frames(symbol):
         frames.append(frame)
     return frames
 
+# 개별종목·ETF v7 CSV 출력에서 제외하는 컬럼. 엔진(src/lib/engine)·UI 어디서도 읽지 않고
+# src/lib/sourceData.ts canonical 스키마에만 남아 있는 필드다. shortSellingVolumeRate와
+# lendingBalanceQuantity는 priorityScoreV8이 실제로 쓰므로 제외하지 않으며, foreignNetBuyVolume/
+# institutionNetBuyVolume은 토스 수급 금액 근사치 재검증용이라 유지한다.
+# 기존 61/65컬럼 이력 CSV와 verified_baseline은 sourceData.ts에서 그대로 읽는다
+# (src/lib/sourceData.ts의 OPTIONAL_SOURCE_COLUMNS와 같은 목록 — 테스트로 일치를 검증한다).
+CSV_EXCLUDED_COLUMNS = [
+    'programTradeSource',
+    'cfdBuyBalanceQuantity', 'cfdBuyBalanceRate', 'cfdSellBalanceQuantity', 'cfdSellBalanceRate',
+    'individualBuyVolume', 'individualSellVolume', 'individualNetBuyVolume', 'individualNetBuyValue',
+    'foreignBuyVolume', 'foreignSellVolume',
+    'foreignHoldingQuantity', 'foreignHoldingLimitQuantity', 'foreignHoldingRate', 'foreignHoldingRatePct',
+    'institutionBuyVolume', 'institutionSellVolume',
+    'otherCorporationBuyVolume', 'otherCorporationSellVolume', 'otherCorporationNetBuyVolume',
+    'otherCorporationNetBuyValue',
+    'financialInvestmentNetBuyVolume', 'insuranceNetBuyVolume', 'trustNetBuyVolume',
+    'privateEquityFundNetBuyVolume', 'bankNetBuyVolume', 'otherFinancialInstitutionNetBuyVolume',
+    'pensionFundNetBuyVolume',
+    'investorUpdatedAt', 'investorValueSource', 'investorVolumeSource',
+    'shortSellingVolume', 'shortSellingAmount', 'shortSellingAmountRate', 'shortUpdatedAt',
+    'lendingExecutionQuantity', 'lendingRepaymentQuantity', 'lendingBalanceAmount', 'lendingUpdatedAt',
+]
+
+def prune_output_columns(frame):
+    """CSV 출력 계약에서 제외 컬럼을 뺀다. 내부 계산·품질검증은 제외 전 프레임에서 수행한다."""
+    return frame.drop(columns=[c for c in CSV_EXCLUDED_COLUMNS if c in frame.columns])
+
 def build_symbol_frame(symbol):
     info = symbol_info.get(symbol, {})
     is_etf = symbol in ETF_SET
@@ -1265,11 +1292,8 @@ def build_symbol_frame(symbol):
         m = df[present_cols].notna().any(axis=1)
         df.loc[m, "investorVolumeSource"] = "TOSS_KRX_NXT"
 
-    df["programTradeSource"] = pd.NA
-    if "programNetBuyVolume" in df.columns:
-        df.loc[df["programNetBuyVolume"].notna(), "programTradeSource"] = "TOSS_KRX_ONLY"
-
-    return df
+    # programTradeSource 빈 컬럼은 더 이상 만들지 않는다(CSV_EXCLUDED_COLUMNS).
+    return prune_output_columns(df)
 
 def _completion_quality(frame, expected_symbol=None):
     result = {'ok':False, 'reason':None, 'metrics':{}}
@@ -1335,7 +1359,7 @@ def _completion_quality(frame, expected_symbol=None):
                 # 스크리닝에서는 AUM을 선택 품질항목으로 기록합니다.
                 'etfMarketCap':(num('etfMarketCap').gt(0).loc[krx_eval_mask], EXACT_MIN_COVERAGE),
                 'etfListedUnits':(num('etfListedUnits').gt(0).loc[krx_eval_mask], EXACT_MIN_COVERAGE),
-                'exactInvestorValue':((source('investorValueSource','KRX_ETF') & num('foreignNetBuyValue').notna()
+                'exactInvestorValue':((num('foreignNetBuyValue').notna()
                                       & num('institutionNetBuyValue').notna()).loc[krx_eval_mask], EXACT_MIN_COVERAGE),
             })
         else:
@@ -1347,7 +1371,7 @@ def _completion_quality(frame, expected_symbol=None):
             result.setdefault('warnings', []).append('etfAum_optional_missing_screening')
     if not is_etf:
         for enabled, label, column in [
-            (COLLECT_TOSS_SHORT, 'tossShort', 'shortSellingVolume'),
+            (COLLECT_TOSS_SHORT, 'tossShort', 'shortSellingVolumeRate'),
             (COLLECT_TOSS_LENDING, 'tossLending', 'lendingBalanceQuantity'),
         ]:
             if enabled:

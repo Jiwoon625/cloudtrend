@@ -104,6 +104,10 @@
     {
       "runtimeCodeHash": "sha256:5ee5d590ffba3c1b084acd3a7d831dc437bb85c641189ad73b265ae4d0ad91e7",
       "reviewId": "kr-ts-vkospi-pending-part-v1-20261221"
+    },
+    {
+      "runtimeCodeHash": "sha256:22183574cd5bb0f4f53379d65fa96b448dba747fc78eca1c45c227ff064b616f",
+      "reviewId": "kr-v7-csv-column-diet-v1-20261225"
     }
   ]
 }

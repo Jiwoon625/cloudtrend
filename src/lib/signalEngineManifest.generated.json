@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "codeHash": "bd244ad3ce1944f2d6f57125a7e7c1430dcdb1d9b15c1460c286cf98bf5ed0a1",
+  "codeHash": "339b28a4ce5cb51d4df5cb9e2b59729d3a5d253e67d8c1df0ae2a31c609a9ec0",
   "usCodeHash": "7d5295a657f752c81088468a2bf7fab6f36f6f9acca5f5673fce52a590b0337c",
   "KR": {
     "version": "screening-signal-engine-v1",
@@ -51,7 +51,7 @@
       "src/lib/screeningSnapshot.ts": "sha256:16a9a1fd32cb85c21e8b6d331f31cff13a41f66d7a74c93ea6ff2f8f6b104bb1",
       "src/lib/screeningSnapshotStorage.ts": "sha256:e78f9c6210a8d6af85567244cbbb1c64a3d41d0e0429c53545584127222d8ef9",
       "src/lib/shadowReplayCalculation.ts": "sha256:929a91338736c4b1853f5113c2870648092d2b0f3d43150bb9838b25cc107d4f",
-      "src/lib/sourceData.ts": "sha256:2f2f313ed65a34e83a0705cf3a61ecd4166d34b68193c1f5998fbf9e61b44390",
+      "src/lib/sourceData.ts": "sha256:d510d6a075b7783df3e63e614dbd4c3ed6bc5c00ef3b14c39df6d82506bb1471",
       "src/lib/sourceTimingEvidence.ts": "sha256:ef72ba92c6778012e3e8f0844957bf91e5169687fc3d8d19628e03e761df0599",
       "src/lib/statusDisplay.ts": "sha256:dd3fc532b98c305d1d4ed22e44d4432bc8b3b2a62760a2b33ff7245293f9e45b",
       "src/lib/stockAssessmentDisplay.ts": "sha256:063589dd4b1c91f872090da0a05de8344e02ab25289f8a4ec375fa868a7a3861",

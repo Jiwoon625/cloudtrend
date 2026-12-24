@@ -55,10 +55,10 @@
       "src/lib/ledger/modelSeries.ts": "sha256:63a758daf1abfc74bfcba395d6b21693f0185a48c206e064fa8eb76d4d1693ce",
       "src/lib/ledger/octoberShadowArchive.ts": "sha256:5904e2aa0403a255bee09e88dcea9148e9a0beb54afe5fb21f60d0ae403df9b8",
       "src/lib/ledger/octoberShadowCalendar.ts": "sha256:9c8b5e98035e53d81dedc58c43f7ddf8678ad835bbe449a21d63088dabd76a32",
-      "src/lib/ledger/octoberShadowEngineManifest.generated.json": "sha256:fbfc77a0b184e8348ae0df0254ee2a247b3bcb85c47d5efb9c5a2cd80bbbc9bb",
+      "src/lib/ledger/octoberShadowEngineManifest.generated.json": "sha256:6467d02caa17bb5d683e5ad1272b2f903cf944587c8582aef454398b9b26fcb6",
       "src/lib/ledger/octoberShadowPipeline.ts": "sha256:d7f348f82df7b9d96396289edab6754f31b16e2828fe37310e0ec3884a0f4dd1",
       "src/lib/ledger/octoberShadowRepository.server.ts": "sha256:73aa02474b5fc3f734ef68cab7cd5f5e2bf3d8a85fc611668858c129fc69d26c",
-      "src/lib/ledger/octoberShadowRuntime.ts": "sha256:b8d199e0de48a838d9473790a84c0f5f856c21d077949016c0c8658b0c93c85f",
+      "src/lib/ledger/octoberShadowRuntime.ts": "sha256:c0e4a5704a7aacbd488f8b22cf235aaa037aee5f3d875ea0aaa366e5e85c79da",
       "src/lib/operationalSignalStart.ts": "sha256:ee5c5daef23502939726ec6fe354ad05adbb776071093a0645f7f57e0c3cac97",
       "src/lib/portfolioLedgers.ts": "sha256:d8a535e3fb96963db0c366b0aedf03b00ace933df59c7234369f40fe20b96129",
       "src/lib/portfolioStrategyRules.ts": "sha256:b2bb33dd598dc63fa2d9a6ff129ee94609d161a666a98571568c8077d5a34b72",
@@ -68,7 +68,7 @@
       "src/lib/screeningSnapshotStorage.ts": "sha256:e78f9c6210a8d6af85567244cbbb1c64a3d41d0e0429c53545584127222d8ef9",
       "src/lib/shadowReplay.server.ts": "sha256:d357187982bc09aed58b38bbd9c174dd774a8fac259fd5cb76ea77be90c78440",
       "src/lib/shadowReplayCalculation.ts": "sha256:929a91338736c4b1853f5113c2870648092d2b0f3d43150bb9838b25cc107d4f",
-      "src/lib/sourceData.ts": "sha256:2f2f313ed65a34e83a0705cf3a61ecd4166d34b68193c1f5998fbf9e61b44390",
+      "src/lib/sourceData.ts": "sha256:d510d6a075b7783df3e63e614dbd4c3ed6bc5c00ef3b14c39df6d82506bb1471",
       "src/lib/sourceTimingEvidence.ts": "sha256:ef72ba92c6778012e3e8f0844957bf91e5169687fc3d8d19628e03e761df0599",
       "src/lib/statusDisplay.ts": "sha256:dd3fc532b98c305d1d4ed22e44d4432bc8b3b2a62760a2b33ff7245293f9e45b",
       "src/lib/stockAssessmentDisplay.ts": "sha256:063589dd4b1c91f872090da0a05de8344e02ab25289f8a4ec375fa868a7a3861",
@@ -79,5 +79,5 @@
     },
     "normalization": "ES2022_ESMODULE_PARSED_TOKEN_TREE_WITHOUT_TRIVIA_V1"
   },
-  "codeHash": "sha256:caa86ed95183cb5d00eb8cc7904a381f43c23ed408e49d3aaedea76239e4719f"
+  "codeHash": "sha256:214f583fcba978bae146b491f4f7f6ed1893dfdd8d9643d87ff16a5b420616aa"
 }

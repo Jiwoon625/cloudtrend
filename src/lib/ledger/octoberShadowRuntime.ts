@@ -104,6 +104,10 @@ export const REVIEWED_RETROSPECTIVE_SOURCE_RUNTIME_HASH =
   "sha256:9738f045962175e20e34f1ffae330fd36abe1491356fd63957dababd5e15de97" as const;
 
 export const REVIEWED_SHADOW_RUNTIME_CODE_HASHES = Object.freeze([
+  // v7 CSV column diet (2026-12-25): sourceData.ts keeps the 39 pruned collector
+  // columns as optional schema only; screening calculations, frozen contracts and
+  // completed artifacts are unchanged.
+  "sha256:c343950f24f2fd5d4d0068c8a363e20caefd0f8911ac219ede32f2bfc37f79a5",
   // VKOSPI original collection (2026-12-19): gate accepts the previous
   // session's confirmed VKOSPI with the observation date recorded, and the
   // realized-volatility fallback fills only sessions the lag cannot cover.
