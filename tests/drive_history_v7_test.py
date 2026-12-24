@@ -1,4 +1,4 @@
-import hashlib, importlib.util, io, json, os, sys, tempfile, unittest, urllib.error, zipfile
+import hashlib, importlib.util, io, json, os, re, sys, tempfile, unittest, urllib.error, zipfile
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
@@ -265,6 +265,127 @@ class VkospiCheckpoint(unittest.TestCase):
                 self.assertFalse((Path(tmp)/'checkpoints'/'VKOSPI.csv').exists())
 
 if __name__=='__main__':unittest.main()
+
+class ColumnDiet(unittest.TestCase):
+    KEPT_COLUMNS = {
+        'symbol','name','market','securityType','date','open','high','low','close','volume',
+        'tradingValue','tradingValueSource','marketCap','listedShares','marketCapSource','priceSource',
+        'krxMarketCap','krxListedShares','krxTradingValue','krxVolume',
+        'foreignNetBuyValue','institutionNetBuyValue',
+        'shortSellingVolumeRate','lendingBalanceQuantity',
+        'etfTradingValue','etfNav','etfMarketCap','etfNetAssetTotalAmount','etfListedUnits',
+        'etfUnderlyingIndexClose','etfUnderlyingIndexName',
+        'foreignNetBuyVolume','institutionNetBuyVolume',
+    }
+    def test_excluded_columns_keep_engine_fields_and_match_source_schema(self):
+        import provider as p
+        excluded=p.CSV_EXCLUDED_COLUMNS
+        self.assertEqual(len(excluded),39);self.assertEqual(len(excluded),len(set(excluded)))
+        self.assertFalse(set(excluded)&self.KEPT_COLUMNS)
+        # sourceData.ts의 OPTIONAL_SOURCE_COLUMNS(하위호환 수용 목록)와 정확히 같은 목록이어야 한다.
+        text=(ROOT/'src'/'lib'/'sourceData.ts').read_text(encoding='utf-8')
+        block=re.search(r'export const OPTIONAL_SOURCE_COLUMNS = \[(.*?)\] as const satisfies',text,re.S)
+        self.assertIsNotNone(block)
+        self.assertEqual(sorted(re.findall(r'"([A-Za-z0-9_]+)"',block.group(1))),sorted(excluded))
+    def legacy_prune(self,frame):
+        import provider as p
+        pruned=p.prune_output_columns(frame)
+        self.assertEqual(list(pruned.columns),[c for c in frame.columns if c not in set(p.CSV_EXCLUDED_COLUMNS)])
+        self.assertFalse(set(pruned.columns)&set(p.CSV_EXCLUDED_COLUMNS))
+        for c in pruned.columns:
+            self.assertEqual(list(pruned[c]),list(frame[c]))
+        return pruned
+    def investor_record(self,day):
+        return {'date':day,'individual':{'buyVolume':100,'sellVolume':90,'netBuyVolume':10},
+                'foreigner':{'buyVolume':50,'sellVolume':40,'netBuyVolume':10},
+                'institution':{'buyVolume':30,'sellVolume':20,'netBuyVolume':10,'breakdown':{
+                    'financialInvestment':{'netBuyVolume':1},'insurance':{'netBuyVolume':2},
+                    'trust':{'netBuyVolume':3},'privateEquityFund':{'netBuyVolume':4},
+                    'bank':{'netBuyVolume':5},'otherFinancialInstitution':{'netBuyVolume':6},
+                    'pensionFund':{'netBuyVolume':7}}},
+                'otherCorporation':{'buyVolume':5,'sellVolume':5,'netBuyVolume':0},
+                'foreignerHolding':{'holdingQuantity':1000,'limitQuantity':2000,'holdingRate':0.5},
+                'cfd':{'buyBalanceQuantity':1,'buyBalanceRate':0.1,'sellBalanceQuantity':2,'sellBalanceRate':0.2},
+                'updatedAt':day+'T18:00:00+09:00'}
+    def frame_setup(self):
+        import pandas as pd
+        import provider as p
+        days=[(pd.Timestamp.now(tz='Asia/Seoul').normalize()-pd.Timedelta(days=n)).strftime('%Y-%m-%d') for n in (2,1)]
+        candles=pd.DataFrame([{'date':d,'open':100.0,'high':110.0,'low':90.0,'close':100.0,'volume':1000.0} for d in days])
+        def trend(symbol,suffix,parser,target_count=1):
+            if suffix=='investor-trading':
+                rows=[{**parser(self.investor_record(d)),'date':d} for d in days]
+            elif suffix=='short-selling':
+                rows=[{'shortSellingVolume':10.0,'shortSellingAmount':1000.0,'shortSellingVolumeRate':1.5,
+                       'shortSellingAmountRate':1.4,'shortUpdatedAt':d+'T18:00:00+09:00','date':d} for d in days]
+            elif suffix=='securities-lending':
+                rows=[{'lendingExecutionQuantity':1.0,'lendingRepaymentQuantity':1.0,
+                       'lendingBalanceQuantity':500.0,'lendingBalanceAmount':50000.0,
+                       'lendingUpdatedAt':d+'T18:00:00+09:00','date':d} for d in days]
+            else:
+                raise AssertionError(suffix)
+            return pd.DataFrame(rows)
+        etf_ref=pd.DataFrame([{'date':d,'etfTradingValue':100000.0,'etfNav':100.0,'etfMarketCap':1000000.0,
+                               'etfNetAssetTotalAmount':900000.0,'etfListedUnits':10000.0,
+                               'etfUnderlyingIndexClose':2000.0,'etfUnderlyingIndexName':'테스트지수'} for d in days])
+        return days,candles,trend,etf_ref
+    def test_build_symbol_frame_outputs_pruned_stock_and_etf_columns(self):
+        import pandas as pd
+        import provider as p
+        days,candles,trend,etf_ref=self.frame_setup()
+        for symbol,is_etf in [('000100',False),('0000D0',True)]:
+            p.TARGET_COUNT=p.FLOW_COUNT=2;p.COLLECTION_CUTOFF_DATE=None;p._stage_frames.clear()
+            info={'name':'테스트','market':'KOSPI' if not is_etf else 'ETF','type':'ETF' if is_etf else 'STOCK'}
+            with patch.object(p,'symbol_info',{symbol:info},create=True),patch.object(p,'ETF_SET',{symbol} if is_etf else set(),create=True),\
+                 patch.object(p,'get_candles_frame',lambda *a,**k:candles.copy()),\
+                 patch.object(p,'fetch_trend_frame',trend),\
+                 patch.object(p,'get_krx_etf_reference_frame',lambda *a:etf_ref.copy()),\
+                 patch.object(p,'get_krx_etf_investor_value_frame',lambda *a:pd.DataFrame(columns=['date'])),\
+                 patch.object(p,'COLLECT_TOSS_INVESTOR',True),patch.object(p,'COLLECT_TOSS_SHORT',True),\
+                 patch.object(p,'COLLECT_TOSS_LENDING',True),patch.object(p,'COLLECT_KRX_ETF',True):
+                frame=p.build_symbol_frame(symbol)
+                self.assertEqual(len(frame),2)
+                self.assertFalse(set(frame.columns)&set(p.CSV_EXCLUDED_COLUMNS))
+                etf_cols={'etfTradingValue','etfNav','etfMarketCap','etfNetAssetTotalAmount','etfListedUnits',
+                          'etfUnderlyingIndexClose','etfUnderlyingIndexName'}
+                krx_cols={'krxMarketCap','krxListedShares','krxTradingValue','krxVolume'}
+                if is_etf:
+                    # ETF는 build_symbol_frame만으로는 KRX 시가총액 컬럼(krxMarketCap/krxListedShares/
+                    # krxTradingValue)과 short/lending이 없다. 아침 enrichment가 KRX 3컬럼을 더한다.
+                    expected=self.KEPT_COLUMNS-krx_cols-{'shortSellingVolumeRate','lendingBalanceQuantity'}
+                    self.assertEqual(set(frame.columns),expected)
+                    self.assertEqual(len(frame.columns),27)
+                else:
+                    expected=self.KEPT_COLUMNS-etf_cols-krx_cols
+                    self.assertEqual(set(frame.columns),expected)
+                    self.assertEqual(len(frame.columns),22)
+                    # collector는 official_symbol_frame의 KRX 컬럼을 합쳐 최종 26컬럼 CSV를 만든다.
+                    exact=pd.DataFrame([{'date':d,'krxTradingValue':100000.0,'krxMarketCap':1000000.0,
+                                         'krxListedShares':10000.0,'krxVolume':1000.0} for d in days])
+                    frame=frame.drop(columns=[c for c in exact.columns if c!='date' and c in frame],errors='ignore').merge(exact,on='date',how='left',validate='one_to_one')
+                    self.assertEqual(set(frame.columns),self.KEPT_COLUMNS-etf_cols)
+                    self.assertEqual(len(frame.columns),26)
+                quality=p._completion_quality(frame,symbol)
+                self.assertTrue(quality['ok'],quality['reason'])
+                self.assertEqual(quality['metrics'].get('tossShort',1.0),1.0)
+        p._stage_frames.clear()
+    def test_prune_keeps_kept_values_and_legacy_columns_parse(self):
+        import pandas as pd
+        import provider as p
+        legacy=pd.DataFrame([{'symbol':'000100','date':'2026-12-23','close':100.0,'tradingValue':100000.0,
+                              'shortSellingVolume':10.0,'shortSellingVolumeRate':1.5,'lendingBalanceQuantity':500.0,
+                              'programTradeSource':None,'investorValueSource':'TOSS_NET_VOLUME_X_CLOSE_PROXY',
+                              'individualNetBuyValue':500.0}])
+        pruned=self.legacy_prune(legacy)
+        self.assertEqual(list(pruned.columns),['symbol','date','close','tradingValue','shortSellingVolumeRate','lendingBalanceQuantity'])
+        # 기존 61컬럼 CSV(제외 컬럼 포함)도 collector.read_frame/load_observations가 그대로 읽는다.
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/'0000D0.csv'
+            f.write_text('symbol,name,market,securityType,date,open,high,low,close,volume,programTradeSource,shortSellingVolumeRate,lendingBalanceQuantity\n'
+                         '0000D0,테스트,ETF,ETF,2026-12-23,1,1,1,1,1,,2.5,300\n',encoding='utf-8-sig')
+            loaded=__import__('collector').read_frame(f)
+            self.assertEqual(list(loaded.columns),['symbol','name','market','securityType','date','open','high','low','close','volume','programTradeSource','shortSellingVolumeRate','lendingBalanceQuantity'])
+            self.assertEqual(loaded.iloc[0]['shortSellingVolumeRate'],2.5)
 
 class CollectorFlow(unittest.TestCase):
     def test_normal_restart_interruption_missing_date_price_and_publication_lag(self):

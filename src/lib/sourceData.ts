@@ -116,6 +116,54 @@ export const CANONICAL_SOURCE_COLUMNS = [
 ] as const;
 
 export type CanonicalSourceColumn = (typeof CANONICAL_SOURCE_COLUMNS)[number];
+
+// 개별종목·ETF v7 delta CSV가 더 이상 출력하지 않는 선택(optional) 컬럼이다.
+// 엔진·UI가 읽지 않지만 과거 verified_baseline·기존 61/65컬럼 이력 CSV와의 하위호환을 위해
+// canonical 스키마에서는 빼지 않는다: 파일에 있으면 값을 그대로 보존하고, 없어도 경고·오류 없이
+// 빈 값으로 정규화한다. collectors/drive_history_v7/provider.py의 CSV_EXCLUDED_COLUMNS와 같은 목록이다.
+export const OPTIONAL_SOURCE_COLUMNS = [
+  "programTradeSource",
+  "cfdBuyBalanceQuantity",
+  "cfdBuyBalanceRate",
+  "cfdSellBalanceQuantity",
+  "cfdSellBalanceRate",
+  "individualBuyVolume",
+  "individualSellVolume",
+  "individualNetBuyVolume",
+  "individualNetBuyValue",
+  "foreignBuyVolume",
+  "foreignSellVolume",
+  "foreignHoldingQuantity",
+  "foreignHoldingLimitQuantity",
+  "foreignHoldingRate",
+  "foreignHoldingRatePct",
+  "institutionBuyVolume",
+  "institutionSellVolume",
+  "otherCorporationBuyVolume",
+  "otherCorporationSellVolume",
+  "otherCorporationNetBuyVolume",
+  "otherCorporationNetBuyValue",
+  "financialInvestmentNetBuyVolume",
+  "insuranceNetBuyVolume",
+  "trustNetBuyVolume",
+  "privateEquityFundNetBuyVolume",
+  "bankNetBuyVolume",
+  "otherFinancialInstitutionNetBuyVolume",
+  "pensionFundNetBuyVolume",
+  "investorUpdatedAt",
+  "investorValueSource",
+  "investorVolumeSource",
+  "shortSellingVolume",
+  "shortSellingAmount",
+  "shortSellingAmountRate",
+  "shortUpdatedAt",
+  "lendingExecutionQuantity",
+  "lendingRepaymentQuantity",
+  "lendingBalanceAmount",
+  "lendingUpdatedAt",
+] as const satisfies readonly CanonicalSourceColumn[];
+
+export type OptionalSourceColumn = (typeof OPTIONAL_SOURCE_COLUMNS)[number];
 export type SourceType = "screening" | "backtest";
 export type SourceUploadOrigin = "web" | "gpt" | "github_action" | "migration";
 
