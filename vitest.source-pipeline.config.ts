@@ -12,6 +12,7 @@ export default defineConfig({
       "tests/source-registration-cache.test.ts",
       "tests/storage-upload-retry.test.ts",
       "tests/analysis-run-store-upload.test.ts",
+      "tests/toss-sector-snapshot.test.ts",
     ],
   },
 });
