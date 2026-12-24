@@ -17,6 +17,10 @@ const reviewedEngines = new Set([
   // legacy bridge below stays pinned to it.
   "729a289cfbb034401aae889cc49bbcd52d7de1ab23e5b165dc65b8053189d083",
   "0d2307099c51f1d0e3a37773651001fdbb2bd83cefcc45bb279018689e27d09b",
+  // VKOSPI-original engine (2026-12-19 ~ 2026-12-24, published through the
+  // 2026-12-24 morning FINAL): reviewed historical identity that the
+  // 2026-12-24 CSV column-pruned engine (PR #449) transitions from.
+  "bd244ad3ce1944f2d6f57125a7e7c1430dcdb1d9b15c1460c286cf98bf5ed0a1",
 ]);
 export function assertScreeningEngineIdentity(
   value: unknown,

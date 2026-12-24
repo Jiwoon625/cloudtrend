@@ -111,3 +111,18 @@ test("pre-VKOSPI engine identity transitions to the current engine", () => {
     ),
   ).not.toThrow();
 });
+
+// The VKOSPI-original engine published through the 2026-12-24 morning FINAL.
+const vkospiEngine = {
+  version: engine.version,
+  codeHash: "bd244ad3ce1944f2d6f57125a7e7c1430dcdb1d9b15c1460c286cf98bf5ed0a1",
+} as const;
+
+test("VKOSPI engine identity transitions to the current engine", () => {
+  expect(() =>
+    guard(
+      { ...previous, publicationId: "other", engineIdentity: vkospiEngine },
+      { ...next, engineIdentity: engine },
+    ),
+  ).not.toThrow();
+});
