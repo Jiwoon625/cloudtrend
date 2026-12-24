@@ -47,7 +47,7 @@
       "src/lib/portfolioLedgers.ts": "sha256:d8a535e3fb96963db0c366b0aedf03b00ace933df59c7234369f40fe20b96129",
       "src/lib/portfolioStrategyRules.ts": "sha256:b2bb33dd598dc63fa2d9a6ff129ee94609d161a666a98571568c8077d5a34b72",
       "src/lib/shadowReplayCalculation.ts": "sha256:929a91338736c4b1853f5113c2870648092d2b0f3d43150bb9838b25cc107d4f",
-      "src/lib/sourceData.ts": "sha256:2f2f313ed65a34e83a0705cf3a61ecd4166d34b68193c1f5998fbf9e61b44390",
+      "src/lib/sourceData.ts": "sha256:d510d6a075b7783df3e63e614dbd4c3ed6bc5c00ef3b14c39df6d82506bb1471",
       "src/lib/usCandidatePriority.ts": "sha256:b56ffa6bb73880e9f9ac737b70d42537d1e661c6970491a1a53381d1bbb4092b"
     },
     "dependencies": {
@@ -55,5 +55,5 @@
     },
     "normalization": "ES2022_ESMODULE_PARSED_TOKEN_TREE_WITHOUT_TRIVIA_V1"
   },
-  "codeHash": "sha256:bc5dbf0005bd2d3cdf656d071841a029bd12737ec534afdcd0ae660d043a3f6b"
+  "codeHash": "sha256:c343950f24f2fd5d4d0068c8a363e20caefd0f8911ac219ede32f2bfc37f79a5"
 }
