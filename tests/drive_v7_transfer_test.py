@@ -421,6 +421,54 @@ class AdjustedCorrectionTests(unittest.TestCase):
         proven=self.manifest(correctionReview=('coverageSessions',120),adjustedRefreshFailures=[])
         self.assertEqual(t.v7_manifest(json.dumps(proven).encode())['correctionCount'],3)
 
+    def test_short_history_symbol_is_admitted_only_over_its_whole_listed_history(self):
+        members = [('KOSPI.csv', b'symbol,securityType,date,close\nKOSPI,INDEX,2026-11-06,2500\n'),
+                   ('005930.csv', b'symbol,securityType,date,close\n005930,STOCK,2026-11-06,100\n'),
+                   ('000001.csv', b'symbol,securityType,date,close\n000001,ETF,2026-11-06,50\n'),
+                   ('KOSDAQ.csv', b'symbol,securityType,date,close\nKOSDAQ,INDEX,2026-11-06,800\n')]
+        raw, _ = fixture(members=members)
+        base = json.loads(raw)
+        base.update({'correctionCount': 3, 'correctionReview': copy.deepcopy(self.review),
+                     'adjustedRefreshSymbols': ['000001', '005930'], 'adjustedRefreshWindow': 120,
+                     'adjustedRefreshCoverage': {'005930': 120, '000001': 84}})
+        m = base
+        m['correctionReview'].update({'symbols': ['005930', '000001'], 'symbolCount': 2,
+                                      'shortHistorySymbols': [{'symbol': '000001', 'windowSessions': 84,
+                                                               'coverageSessions': 84, 'availableSessions': 84}]})
+        self.assertEqual(t.v7_manifest(json.dumps(m).encode())['correctionCount'], 3)
+        # Every short-history claim must match the collected coverage the manifest reports.
+        missing = copy.deepcopy(m); missing.pop('adjustedRefreshCoverage')
+        with self.assertRaisesRegex(ValueError, 'short-history coverage is missing'):
+            t.v7_manifest(json.dumps(missing).encode())
+        thin = copy.deepcopy(m); thin['adjustedRefreshCoverage']['000001'] = 83
+        with self.assertRaisesRegex(ValueError, 'short-history coverage differs'):
+            t.v7_manifest(json.dumps(thin).encode())
+        for entry, message in [({'windowSessions': 85}, 'short-history window is invalid'),
+                               ({'coverageSessions': 83}, 'short-history window is invalid'),
+                               ({'availableSessions': 85}, 'short-history window is invalid'),
+                               ({'symbol': '000660'}, 'short-history evidence is invalid')]:
+            bad = copy.deepcopy(m)
+            bad['correctionReview']['shortHistorySymbols'][0].update(entry)
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(ValueError, message):
+                    t.v7_manifest(json.dumps(bad).encode())
+        # A short-history claim whose window is not below the minimum is not a short history.
+        not_short = copy.deepcopy(m)
+        not_short['correctionReview']['shortHistorySymbols'][0].update(
+            {'windowSessions': 120, 'coverageSessions': 120, 'availableSessions': 120})
+        with self.assertRaisesRegex(ValueError, 'short-history window is invalid'):
+            t.v7_manifest(json.dumps(not_short).encode())
+        # With only short-history symbols the standard window fields are empty.
+        only_short = copy.deepcopy(m)
+        only_short['correctionReview'].update({'symbols': ['000001'], 'symbolCount': 1, 'windowSessions': 0,
+                                               'coverageSessions': 0})
+        only_short['adjustedRefreshSymbols'] = ['000001']
+        only_short['adjustedRefreshCoverage'] = {'000001': 84}
+        self.assertEqual(t.v7_manifest(json.dumps(only_short).encode())['correctionCount'], 3)
+        only_short['correctionReview']['windowSessions'] = 120
+        with self.assertRaisesRegex(ValueError, 'did not cover'):
+            t.v7_manifest(json.dumps(only_short).encode())
+
     def test_zero_corrections_still_requires_no_review(self):
         raw, _ = fixture()
         self.assertEqual(t.v7_manifest(raw)['correctionCount'], 0)

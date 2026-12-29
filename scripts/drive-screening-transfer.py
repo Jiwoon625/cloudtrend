@@ -242,17 +242,37 @@ def reviewed_corrections(m, count):
             "Unresolved price corrections")
     minimum = review.get("minimumWindowSessions")
     require(type(minimum) is int and minimum >= 120, "Correction review window is too short")
-    windows = review.get("windowSessions")
-    require(type(windows) is int and windows >= minimum, "Correction review did not cover the window")
-    # Newer collectors report the sessions actually collected, not only the requested
-    # window; when that evidence is present it must cover the whole window too.
-    coverage = review.get("coverageSessions")
-    require(coverage is None or (type(coverage) is int and coverage >= minimum),
-            "Correction review coverage is incomplete")
     symbols = review.get("symbols")
     require(isinstance(symbols, list) and symbols and len(set(symbols)) == len(symbols) and
             all(isinstance(symbol, str) and re.fullmatch(r"[0-9A-Z]{6}", symbol) for symbol in symbols),
             "Correction review symbols are invalid")
+    # Symbols listed for fewer sessions than the indicator window cannot re-collect it.
+    # They are admitted only over their complete listed history, recorded per symbol.
+    short = review.get("shortHistorySymbols", [])
+    require(isinstance(short, list), "Correction review short-history evidence is invalid")
+    short_map = {}
+    for entry in short:
+        require(isinstance(entry, dict) and isinstance(entry.get("symbol"), str) and
+                entry["symbol"] in symbols and entry["symbol"] not in short_map,
+                "Correction review short-history evidence is invalid")
+        window_sessions = entry.get("windowSessions")
+        short_coverage = entry.get("coverageSessions")
+        available = entry.get("availableSessions")
+        require(type(window_sessions) is int and type(short_coverage) is int and type(available) is int and
+                0 < window_sessions == available < minimum and short_coverage == window_sessions,
+                "Correction review short-history window is invalid")
+        short_map[entry["symbol"]] = entry
+    standard = [symbol for symbol in symbols if symbol not in short_map]
+    windows = review.get("windowSessions")
+    coverage = review.get("coverageSessions")
+    if standard:
+        require(type(windows) is int and windows >= minimum, "Correction review did not cover the window")
+        # Newer collectors report the sessions actually collected, not only the requested
+        # window; when that evidence is present it must cover the whole window too.
+        require(coverage is None or (type(coverage) is int and coverage >= minimum),
+                "Correction review coverage is incomplete")
+    else:
+        require(windows in (0, None) and coverage in (0, None), "Correction review did not cover the window")
     dates = review.get("dates")
     require(isinstance(dates, list) and dates and
             all(isinstance(date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) for date in dates) and
@@ -264,6 +284,12 @@ def reviewed_corrections(m, count):
     require(m.get("adjustedRefreshWindow", 0) >= minimum and
             sorted(m.get("adjustedRefreshSymbols") or []) == sorted(symbols),
             "Manifest adjusted-refresh coverage differs from the review")
+    if short_map:
+        coverage_map = m.get("adjustedRefreshCoverage")
+        require(isinstance(coverage_map, dict), "Correction review short-history coverage is missing")
+        for symbol, entry in short_map.items():
+            require(coverage_map.get(symbol) == entry["coverageSessions"],
+                    "Correction review short-history coverage differs from the manifest")
     return [symbol + ".csv" for symbol in symbols]
 
 
