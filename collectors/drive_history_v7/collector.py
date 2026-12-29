@@ -65,6 +65,20 @@ def refresh_window(plan):
     window=plan.get('windowSessions') or 0
     return recheck[-window:] if window and len(recheck)>=window else recheck
 
+def whole_listed_history_window(plan, window, minimum_window):
+    """Whether the refreshed span is the complete listed history of a young symbol.
+
+    A symbol listed for fewer sessions than the indicator window cannot re-collect 120
+    sessions. Its whole listed history is then the longest window any indicator can see,
+    so refreshing every session from the first observed one keeps the basis continuous.
+    The plan must have requested the standard window, started at the first observed
+    session, and counted exactly the sessions of the refresh window from that start.
+    """
+    return (plan.get('windowSessions',0)>=minimum_window
+            and plan.get('start')==plan.get('firstObserved')
+            and isinstance(plan.get('providerSessions'),int)
+            and 0<len(window)==plan['providerSessions'])
+
 def review_adjusted_corrections(corrections, plans, *, minimum_window=MIN_ADJUSTED_REFRESH,
                                 collected_dates=None):
     """Decide whether detected restatements are fully covered by a requested adjusted refresh.
@@ -73,18 +87,21 @@ def review_adjusted_corrections(corrections, plans, *, minimum_window=MIN_ADJUST
     provider candle series was re-collected over the whole indicator window. The plan alone
     is not proof: `collected_dates` must carry the dates actually present in the collected
     frame/checkpoint for each corrected symbol, so a truncated refresh (for example a
-    temporary file lost to a full /tmp) cannot be reported as accepted=true. Anything else
-    stays an unresolved correction and keeps the run incomplete.
+    temporary file lost to a full /tmp) cannot be reported as accepted=true. A symbol whose
+    complete listed history is shorter than the window is admitted only over that whole
+    listed history and is recorded separately in `shortHistorySymbols`. Anything else stays
+    an unresolved correction and keeps the run incomplete.
     """
     by_symbol={p['symbol']:p for p in plans}
     symbols=sorted({c['symbol'] for c in corrections}); dates=sorted({c['date'] for c in corrections})
-    rejected=[]; coverage=[]
+    rejected=[]; coverage=[]; short_history_symbols=[]
     for symbol in symbols:
         plan=by_symbol.get(symbol)
         if plan is None: rejected.append({'symbol':symbol,'reason':'SYMBOL_NOT_IN_COLLECTION_PLAN'});continue
         if not plan.get('adjustedRefresh'): rejected.append({'symbol':symbol,'reason':'NO_ADJUSTED_REFRESH_WINDOW'});continue
         window=refresh_window(plan)
-        if plan['windowSessions']<minimum_window or len(window)<minimum_window:
+        short_history=len(window)<minimum_window
+        if plan['windowSessions']<minimum_window or (short_history and not whole_listed_history_window(plan,window,minimum_window)):
             rejected.append({'symbol':symbol,'reason':'REFRESH_WINDOW_TOO_SHORT'});continue
         days=sorted({c['date'] for c in corrections if c['symbol']==symbol})
         if not set(days)<=set(window):
@@ -92,14 +109,19 @@ def review_adjusted_corrections(corrections, plans, *, minimum_window=MIN_ADJUST
         if not collected_dates or symbol not in collected_dates:
             rejected.append({'symbol':symbol,'reason':'REFRESH_COVERAGE_UNVERIFIED'});continue
         collected=set(collected_dates[symbol]); missing=[d for d in window if d not in collected]
-        coverage.append(len(window)-len(missing))
+        if not short_history: coverage.append(len(window)-len(missing))
         if missing:
             rejected.append({'symbol':symbol,'reason':'REFRESH_COVERAGE_INCOMPLETE',
-                             'missingCount':len(missing),'missingSessions':missing[:10]})
+                             'missingCount':len(missing),'missingSessions':missing[:10]});continue
+        if short_history:
+            short_history_symbols.append({'symbol':symbol,'windowSessions':len(window),
+                                          'coverageSessions':len(window)-len(missing),
+                                          'availableSessions':plan['providerSessions']})
     for c in corrections:
         if c.get('provider')!='TOSS_ADJUSTED_CANDLE':
             rejected.append({'symbol':c['symbol'],'date':c['date'],'field':c['field'],'reason':'UNPROVEN_PROVIDER'});break
-    windows=[by_symbol[s]['windowSessions'] for s in symbols if s in by_symbol and by_symbol[s].get('adjustedRefresh')]
+    short_set={entry['symbol'] for entry in short_history_symbols}
+    windows=[by_symbol[s]['windowSessions'] for s in symbols if s in by_symbol and by_symbol[s].get('adjustedRefresh') and s not in short_set]
     accepted=bool(symbols) and not rejected
     return {'version':'kr-adjusted-correction-review-v1','accepted':accepted,
             'detectedCount':len(corrections),'symbolCount':len(symbols),'symbols':symbols,
@@ -107,6 +129,7 @@ def review_adjusted_corrections(corrections, plans, *, minimum_window=MIN_ADJUST
             'fields':sorted({c['field'] for c in corrections}),'provider':'TOSS_ADJUSTED_CANDLE',
             'minimumWindowSessions':minimum_window,'windowSessions':min(windows) if windows else 0,
             'coverageSessions':min(coverage) if coverage else 0,
+            'shortHistorySymbols':short_history_symbols,
             'reason':'ADJUSTED_RESTATEMENT_COVERED_BY_REFRESH_WINDOW' if accepted else 'UNCOVERED_PRICE_RESTATEMENT',
             'rejected':rejected[:50]}
 

@@ -60,12 +60,28 @@ class Contracts(unittest.TestCase):
         short=review_adjusted_corrections([pair],incremental_plan(
             {'000002':set(sessions)},['000002'],sessions,overlap=1,refresh_symbols=['000002'],refresh_overlap=60))
         self.assertFalse(short['accepted']);self.assertEqual(short['rejected'][0]['reason'],'REFRESH_WINDOW_TOO_SHORT')
-        # A claimed 120-session window over a shorter actual history is still too short.
-        young=review_adjusted_corrections([pair],incremental_plan(
+        # A symbol listed for fewer sessions than the window is admitted only over its
+        # complete listed history (every session from the first observed one), recorded apart.
+        young_plans=incremental_plan({'000002':set(sessions[20:])},['000002'],sessions,overlap=1,
+                                     refresh_symbols=['000002'],refresh_overlap=MIN_ADJUSTED_REFRESH)
+        young=review_adjusted_corrections([pair],young_plans,collected_dates={'000002':sessions[20:]})
+        self.assertTrue(young['accepted'])
+        self.assertEqual(young['windowSessions'],0);self.assertEqual(young['coverageSessions'],0)
+        self.assertEqual(young['shortHistorySymbols'],[{'symbol':'000002','windowSessions':110,
+                                                       'coverageSessions':110,'availableSessions':110}])
+        young_truncated=review_adjusted_corrections([pair],young_plans,collected_dates={'000002':sessions[21:]})
+        self.assertFalse(young_truncated['accepted'])
+        self.assertEqual(young_truncated['rejected'][0]['reason'],'REFRESH_COVERAGE_INCOMPLETE')
+        shifted=[dict(plan,start=sessions[21]) for plan in young_plans]
+        not_whole=review_adjusted_corrections([pair],shifted,collected_dates={'000002':sessions[20:]})
+        self.assertFalse(not_whole['accepted'])
+        self.assertEqual(not_whole['rejected'][0]['reason'],'REFRESH_WINDOW_TOO_SHORT')
+        young_short=review_adjusted_corrections([pair],incremental_plan(
             {'000002':set(sessions[20:])},['000002'],sessions,overlap=1,
-            refresh_symbols=['000002'],refresh_overlap=MIN_ADJUSTED_REFRESH),
-            collected_dates=collected)
-        self.assertFalse(young['accepted']);self.assertEqual(young['rejected'][0]['reason'],'REFRESH_WINDOW_TOO_SHORT')
+            refresh_symbols=['000002'],refresh_overlap=60),
+            collected_dates={'000002':sessions[20:]})
+        self.assertFalse(young_short['accepted'])
+        self.assertEqual(young_short['rejected'][0]['reason'],'REFRESH_WINDOW_TOO_SHORT')
         # An old gap pulls plan start before the window; a restatement in that gap span
         # is outside the refreshed window even though it is after plan start.
         gapped=incremental_plan({'000002':set(sessions)-{sessions[5]}},['000002'],sessions,overlap=1,
